@@ -1,0 +1,320 @@
+"""Tests Profil Pasien (kontrak bagian 4).
+
+Butuh PostgreSQL compose berjalan + `alembic upgrade head`.
+"""
+
+import uuid
+
+import pytest
+
+pytestmark = pytest.mark.asyncio
+
+# NIK dan tanggal lahir yang dipakai antar test HARUS unik agar deteksi
+# duplikat tidak salah tembak dengan test lain yang lama tersimpan di DB.
+NAMA_BAYI = "Bayi Test Ragil"
+
+
+def nik_unik() -> str:
+    """16 digit angka murni (NIK tidak boleh mengandung huruf a-f)."""
+    import uuid as uuid_mod
+
+    return "3174" + str(uuid_mod.uuid4().int)[:12]
+
+
+# ---------- POST /patients ----------
+
+
+async def test_create_201_lengkap_dan_no_rm(client, pasien_account, make_patient) -> None:
+    nik = nik_unik()
+    nama = f"Siti {uuid.uuid4().hex[:8]}"
+    p = await make_patient(
+        nik=nik,
+        nama_lengkap=nama,
+        nomor_wa="081234567890",
+        alamat="Jl. Melati No. 5",
+    )
+    # Bentuk kontrak: objek Pasien lengkap, tanpa data internal
+    assert set(p) == {
+        "id", "no_rm", "nik", "nama_lengkap", "tanggal_lahir", "jenis_kelamin",
+        "nama_penanggung_jawab", "nomor_wa", "alamat",
+    }
+    assert p["nik"] == nik
+    assert p["nama_lengkap"] == nama
+    assert p["nomor_wa"] == "081234567890"
+    # no_rm otomatis dari sequence: RM-000001 dst
+    import re
+
+    assert re.fullmatch(r"RM-\d{6}", p["no_rm"]), p["no_rm"]
+
+
+async def test_create_minimal(client, pasien_account, make_patient) -> None:
+    p = await make_patient(nik=None, nama_lengkap=f"Bayi {uuid.uuid4().hex[:8]}",
+                          nama_penanggung_jawab=None, nomor_wa=None, alamat=None)
+    assert p["nik"] is None
+    assert p["nama_penanggung_jawab"] is None
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("nik", "12345"),  # bukan 16 digit
+        ("nik", "3174012345678901a"),  # ada huruf
+        ("jenis_kelamin", "X"),  # di luar L/P
+        ("nama_lengkap", ""),  # kosong
+        ("nomor_wa", "12345"),  # bukan format WA
+    ],
+)
+async def test_create_validation_422(client, pasien_account, field, value) -> None:
+    res = await client.post(
+        "/patients",
+        json={
+            "nama_lengkap": "Dewi",
+            "tanggal_lahir": "1995-04-12",
+            "jenis_kelamin": "P",
+            field: value,
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_create_bidan_forbidden(client, bidan_token: str) -> None:
+    res = await client.post(
+        "/patients",
+        json={
+            "nama_lengkap": "Dewi",
+            "tanggal_lahir": "1995-04-12",
+            "jenis_kelamin": "P",
+        },
+        headers={"Authorization": f"Bearer {bidan_token}"},
+    )
+    assert res.status_code == 403
+
+
+async def test_duplicate_nik_409(client, pasien_account, make_patient) -> None:
+    nik = nik_unik()
+    await make_patient(nik=nik)
+    res = await client.post(
+        "/patients",
+        json={
+            "nik": nik,
+            "nama_lengkap": "Nama Lain",
+            "tanggal_lahir": "1990-01-01",
+            "jenis_kelamin": "P",
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 409
+    body = res.json()
+    assert body["code"] == "PATIENT_EXISTS"
+    # Pesan umum, tidak membocorkan pemilik data
+    assert body["message"] == "Data sudah terdaftar, hubungi klinik"
+
+
+async def test_duplicate_nik_lintas_akun_409(client, unique_username, make_patient) -> None:
+    nik = nik_unik()
+    await make_patient(nik=nik)
+    # Akun kedua
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (await client.post(
+        "/login", json={"username": other, "password": "rahasia123"}
+    )).json()["access_token"]
+    res = await client.post(
+        "/patients",
+        json={
+            "nik": nik,
+            "nama_lengkap": "Orang Lain Juga",
+            "tanggal_lahir": "1992-02-02",
+            "jenis_kelamin": "P",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 409
+    assert res.json()["code"] == "PATIENT_EXISTS"
+
+
+async def test_duplicate_baby_combo_409(client, pasien_account, make_patient) -> None:
+    """Tanpa NIK: nama + tanggal lahir + penanggung jawab sama -> 409."""
+    guardian = f"PJ-{uuid.uuid4().hex[:8]}"
+    body = {
+        "nama_lengkap": NAMA_BAYI,
+        "tanggal_lahir": "2026-01-05",
+        "jenis_kelamin": "L",
+        "nama_penanggung_jawab": guardian,
+    }
+    await make_patient(**body)
+    # Nama beda huruf besar/kecil tetap terdeteksi
+    body2 = {**body, "nama_lengkap": NAMA_BAYI.upper()}
+    res = await client.post(
+        "/patients", json=body2, headers=pasien_account["headers"]
+    )
+    assert res.status_code == 409
+    assert res.json()["code"] == "PATIENT_EXISTS"
+
+
+async def test_baby_combo_penanggung_jawab_beda_boleh(client, pasien_account, make_patient) -> None:
+    guardian = f"PJ-{uuid.uuid4().hex[:8]}"
+    await make_patient(
+        nama_lengkap=NAMA_BAYI,
+        tanggal_lahir="2026-01-06",
+        jenis_kelamin="L",
+        nama_penanggung_jawab=guardian,
+    )
+    res = await client.post(
+        "/patients",
+        json={
+            "nama_lengkap": NAMA_BAYI,
+            "tanggal_lahir": "2026-01-06",
+            "jenis_kelamin": "L",
+            "nama_penanggung_jawab": guardian + "-beda",
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 201
+
+
+# ---------- GET /patients ----------
+
+
+async def test_list_ringkas_dan_isolasi_akun(client, pasien_account, make_patient) -> None:
+    await make_patient()
+    await make_patient(nama_lengkap=f"Dewi Kedua {uuid.uuid4().hex[:8]}")
+    res = await client.get("/patients", headers=pasien_account["headers"])
+    assert res.status_code == 200
+    data = res.json()
+    assert set(data) == {"items", "total", "limit", "offset"}
+    assert data["total"] == 2
+    for item in data["items"]:
+        assert set(item) == {
+            "id", "no_rm", "nama_lengkap", "tanggal_lahir", "jenis_kelamin", "nama_penanggung_jawab"
+        }
+    # Isolasi: akun lain tidak melihat pasien akun ini
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (await client.post(
+        "/login", json={"username": other, "password": "rahasia123"}
+    )).json()["access_token"]
+    res2 = await client.get("/patients", headers={"Authorization": f"Bearer {token}"})
+    assert res2.json()["total"] == 0
+
+
+async def test_list_bidan_forbidden(client, bidan_token: str) -> None:
+    res = await client.get("/patients", headers={"Authorization": f"Bearer {bidan_token}"})
+    assert res.status_code == 403
+
+
+# ---------- GET/PATCH /patients/{id} ----------
+
+
+async def test_detail_owner_dan_bidan(client, pasien_account, make_patient, bidan_token) -> None:
+    p = await make_patient(nik=nik_unik())
+    headers_owner = pasien_account["headers"]
+
+    own = await client.get(f"/patients/{p['id']}", headers=headers_owner)
+    assert own.status_code == 200
+    assert own.json()["no_rm"] == p["no_rm"]
+
+    # Bidan hanya baca: boleh lihat detail
+    bidan = await client.get(
+        f"/patients/{p['id']}", headers={"Authorization": f"Bearer {bidan_token}"}
+    )
+    assert bidan.status_code == 200
+    assert bidan.json()["id"] == p["id"]
+
+
+async def test_detail_pasien_lain_404(client, unique_username, make_patient) -> None:
+    p = await make_patient()
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (await client.post(
+        "/login", json={"username": other, "password": "rahasia123"}
+    )).json()["access_token"]
+    res = await client.get(
+        f"/patients/{p['id']}", headers={"Authorization": f"Bearer {token}"}
+    )
+    # Kontrak: data milik orang lain sengaja 404 (tidak bisa dicek kepemilikannya)
+    assert res.status_code == 404
+
+
+async def test_detail_id_bukan_uuid_422_bukan_500(client, pasien_account) -> None:
+    """Path param id wajib UUID: '1' ditolak 422, bukan 500 INTERNAL_ERROR."""
+    res = await client.get("/patients/1", headers=pasien_account["headers"])
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_patch_id_bukan_uuid_422(client, pasien_account) -> None:
+    res = await client.patch(
+        "/patients/1",
+        json={"alamat": "Coba Ubah"},
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_detail_uuid_valid_tidak_ada_404(client, pasien_account) -> None:
+    """UUID valid tapi pasien tidak ada: 404 (beda dengan 422 id invalid)."""
+    res = await client.get(
+        f"/patients/{uuid.uuid4()}", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+
+
+async def test_patch_partial_dan_nik_immutable(client, pasien_account, make_patient) -> None:
+    nik = nik_unik()
+    p = await make_patient(nik=nik, alamat="Alamat Lama")
+    headers = pasien_account["headers"]
+
+    res = await client.patch(
+        f"/patients/{p['id']}",
+        json={"alamat": "Alamat Baru", "nama_lengkap": "Dewi Revisi"},
+        headers=headers,
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["alamat"] == "Alamat Baru"
+    assert body["nama_lengkap"] == "Dewi Revisi"
+    # Field yang tidak dikirim tidak berubah; NIK tidak pernah bisa diubah
+    assert body["nik"] == nik
+    assert body["nomor_wa"] is None
+
+
+async def test_patch_bidan_403(client, make_patient, bidan_token) -> None:
+    p = await make_patient()
+    res = await client.patch(
+        f"/patients/{p['id']}",
+        json={"alamat": "Coba Ubah"},
+        headers={"Authorization": f"Bearer {bidan_token}"},
+    )
+    assert res.status_code == 403
+
+
+async def test_patch_pasien_lain_404(client, make_patient, unique_username) -> None:
+    p = await make_patient()
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (await client.post(
+        "/login", json={"username": other, "password": "rahasia123"}
+    )).json()["access_token"]
+    res = await client.patch(
+        f"/patients/{p['id']}",
+        json={"alamat": "Coba Ubah"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 404

@@ -1,5 +1,6 @@
 """Router Profil Pasien (kontrak bagian 4)."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -43,7 +44,7 @@ async def create_patient(
 
 @router.get("/patients/{patient_id}", response_model=PatientOut)
 async def get_patient(
-    patient_id, session: SessionDep, user: CurrentUser
+    patient_id: uuid.UUID, session: SessionDep, user: CurrentUser
 ) -> PatientOut:
     """Detail: pasien (pemilik) atau bidan (baca). Bukan pemilik: 404."""
     patient = await patient_service.get_patient(session, user, patient_id)
@@ -52,7 +53,7 @@ async def get_patient(
 
 @router.patch("/patients/{patient_id}", response_model=PatientOut)
 async def update_patient(
-    patient_id, payload: PatientUpdate, session: SessionDep, user: CurrentUser
+    patient_id: uuid.UUID, payload: PatientUpdate, session: SessionDep, user: CurrentUser
 ) -> PatientOut:
     """Ubah profil sendiri. NIK tidak bisa diubah; bidan 403."""
     patient = await patient_service.update_patient(session, user, patient_id, payload)

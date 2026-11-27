@@ -1,0 +1,257 @@
+"""Tests Registrasi Kunjungan (kontrak 6.1): booking + nomor antrean atomik."""
+
+import uuid
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+pytestmark = pytest.mark.asyncio
+
+TZ = ZoneInfo("Asia/Jakarta")
+
+
+def _today() -> date:
+    return datetime.now(TZ).date()
+
+
+@pytest.fixture
+def make_visit(client, pasien_account, make_patient):
+    """Factory booking: kembalikan (status_code, json)."""
+
+    async def _book(
+        patient_id: str, service_id: int, visit_date: str, sesi: str = "pagi_siang", **kw
+    ):
+        res = await client.post(
+            "/visits",
+            json={
+                "patient_id": patient_id,
+                "service_id": service_id,
+                "visit_date": visit_date,
+                "sesi": sesi,
+                **kw,
+            },
+            headers=pasien_account["headers"],
+        )
+        return res.status_code, res.json()
+
+    return _book
+
+
+@pytest.fixture
+async def service_ids(client, pasien_account) -> dict:
+    res = await client.get("/services", headers=pasien_account["headers"])
+    return {item["kode"]: item["id"] for item in res.json()["items"]}
+
+
+async def test_booking_201_bentuk_kontrak(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    p = await make_patient()
+    code, body = await make_visit(p["id"], service_ids["IBU_HAMIL"], _today().isoformat())
+    assert code == 201
+    assert set(body) == {
+        "id", "patient_id", "service", "visit_date", "sesi", "queue_number", "status"
+    }
+    assert set(body["service"]) == {"id", "nama"}
+    assert body["service"]["id"] == service_ids["IBU_HAMIL"]
+    assert body["patient_id"] == p["id"]
+    assert body["sesi"] == "pagi_siang"
+    assert body["status"] == "antre"
+    assert isinstance(body["queue_number"], int) and body["queue_number"] >= 1
+
+
+async def test_booking_keluhan_opsional(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    p = await make_patient()
+    code, body = await make_visit(
+        p["id"], service_ids["IMUNISASI"], _today().isoformat(), keluhan="Demam ringan"
+    )
+    assert code == 201
+
+
+async def test_booking_pasien_lain_404(client, unique_username, make_visit, service_ids) -> None:
+    """Pasien milik akun lain: 404 (bukan 403/403 kepemilikan bocor)."""
+    # Buat akun kedua + profil
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (await client.post(
+        "/login", json={"username": other, "password": "rahasia123"}
+    )).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    res_p = await client.post(
+        "/patients",
+        json={
+            "nama_lengkap": f"Pasien Orang Lain {uuid.uuid4().hex[:8]}",
+            "tanggal_lahir": "1990-01-01",
+            "jenis_kelamin": "L",
+        },
+        headers=headers,
+    )
+    other_patient_id = res_p.json()["id"]
+
+    code, body = await make_visit(other_patient_id, service_ids["IBU_HAMIL"], _today().isoformat())
+    assert code == 404
+    assert body["code"] == "NOT_FOUND"
+
+
+async def test_booking_service_tidak_ada_404(
+    client, pasien_account, make_patient, make_visit
+) -> None:
+    p = await make_patient()
+    code, body = await make_visit(p["id"], 9999, _today().isoformat())
+    assert code == 404
+    assert body["code"] == "NOT_FOUND"
+
+
+async def test_booking_duplikat_409_dan_layanan_beda_boleh(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    p = await make_patient()
+    d = _today().isoformat()
+    code1, _ = await make_visit(p["id"], service_ids["IBU_HAMIL"], d)
+    assert code1 == 201
+    code2, body2 = await make_visit(p["id"], service_ids["IBU_HAMIL"], d)
+    assert code2 == 409
+    assert body2["code"] == "VISIT_DUPLICATE"
+    # Layanan lain di hari sama: boleh
+    code3, _ = await make_visit(p["id"], service_ids["IMUNISASI"], d)
+    assert code3 == 201
+
+
+@pytest.mark.parametrize("offset_days", [-1, 8])
+async def test_booking_di_luar_jendela_422(
+    client, pasien_account, make_patient, make_visit, service_ids, offset_days
+) -> None:
+    p = await make_patient()
+    d = (_today() + timedelta(days=offset_days)).isoformat()
+    code, body = await make_visit(p["id"], service_ids["IBU_HAMIL"], d)
+    assert code == 422
+    assert body["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize("offset_days", [0, 7])
+async def test_booking_dalam_jendela_201(
+    client, pasien_account, make_patient, make_visit, service_ids, offset_days
+) -> None:
+    p = await make_patient()
+    d = (_today() + timedelta(days=offset_days)).isoformat()
+    code, _ = await make_visit(p["id"], service_ids["USG"], d)
+    assert code == 201
+
+
+async def test_booking_sesi_invalid_422(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    p = await make_patient()
+    res = await client.post(
+        "/visits",
+        json={
+            "patient_id": p["id"],
+            "service_id": service_ids["KB"],
+            "visit_date": _today().isoformat(),
+            "sesi": "malam",  # di luar enum
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_bidan_tidak_bisa_booking(
+    client, bidan_token, make_patient, service_ids, pasien_account
+) -> None:
+    p = await make_patient()
+    res = await client.post(
+        "/visits",
+        json={
+            "patient_id": p["id"],
+            "service_id": service_ids["IBU_HAMIL"],
+            "visit_date": _today().isoformat(),
+            "sesi": "pagi_siang",
+        },
+        headers={"Authorization": f"Bearer {bidan_token}"},
+    )
+    assert res.status_code == 403
+
+
+async def test_nomor_antrean_reset_per_tanggal_sesi(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    """Antrean berjalan per kombinasi tanggal + sesi (counter terpisah).
+
+    Counter bertahan di DB antar run, jadi asersi memakai nomor relatif
+    antar booking dalam test ini, bukan angka absolut.
+    """
+    p1 = await make_patient()
+    p2 = await make_patient()
+    d = _today().isoformat()
+
+    code1, b1 = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d)
+    code2, b2 = await make_visit(p2["id"], service_ids["IBU_HAMIL"], d)
+    assert (code1, code2) == (201, 201)
+    assert b2["queue_number"] == b1["queue_number"] + 1
+
+    # Sesi berbeda: counter-nya sendiri — dua booking di sesi itu berurutan
+    code3, b3 = await make_visit(p1["id"], service_ids["KB"], d, sesi="sore_malam")
+    code3b, b3b = await make_visit(p2["id"], service_ids["KB"], d, sesi="sore_malam")
+    assert code3 == 201 and code3b == 201
+    assert b3b["queue_number"] == b3["queue_number"] + 1
+
+    # Tanggal berbeda: counter tanggal itu sendiri — nomor valid (>= 1)
+    d2 = (_today() + timedelta(days=2)).isoformat()
+    code4, b4 = await make_visit(p1["id"], service_ids["KB"], d2)
+    assert code4 == 201
+    assert b4["queue_number"] >= 1
+
+
+async def test_nomor_tidak_dipakai_ulang_setelah_batal(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    """Kunjungan yang dibatalkan: nomornya tidak dipakai ulang (gap)."""
+    from sqlalchemy import update
+
+    from app.db import get_session_factory
+    from app.models import Visit
+
+    p = await make_patient()
+    d = _today().isoformat()
+    code1, b1 = await make_visit(p["id"], service_ids["IBU_HAMIL"], d)
+    assert code1 == 201
+
+    # Batalkan langsung di DB (endpoint cancel masuk Jira berikutnya)
+    factory = get_session_factory()
+    async with factory() as session:
+        async with session.begin():
+            await session.execute(
+                update(Visit).where(Visit.id == b1["id"]).values(status="batal")
+            )
+
+    # Booking ulang layanan sama di hari sama: boleh (yang lama batal), nomor lanjut
+    code2, b2 = await make_visit(p["id"], service_ids["IBU_HAMIL"], d)
+    assert code2 == 201
+    assert b2["queue_number"] > b1["queue_number"]
+
+
+async def test_dua_booking_paralel_nomor_unik(
+    client, pasien_account, make_patient, make_visit, service_ids
+) -> None:
+    """Dua request bersamaan di sesi sama: nomor harus unik & berurutan (atomic)."""
+    import asyncio
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    d = (_today() + timedelta(days=3)).isoformat()  # tanggal segar agar counter bersih
+
+    results = await asyncio.gather(
+        make_visit(p1["id"], service_ids["USG"], d),
+        make_visit(p2["id"], service_ids["USG"], d),
+    )
+    codes = [c for c, _ in results]
+    assert codes == [201, 201], results
+    numbers = sorted(body["queue_number"] for _, body in results)
+    assert numbers[1] == numbers[0] + 1  # berurutan tanpa tabrakan
