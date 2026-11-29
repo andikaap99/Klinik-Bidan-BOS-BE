@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from app.core.security import CurrentUser
 from app.db import SessionDep
 from app.models import Service
+from app.schemas.common import UNAUTHORIZED, VALIDATION
 from app.schemas.service import ServiceListResponse, ServiceOut, ServiceOutBidan
 
 router = APIRouter(tags=["layanan"])
@@ -17,7 +18,12 @@ router = APIRouter(tags=["layanan"])
 _DURATION_ROLES = {"bidan", "admin"}
 
 
-@router.get("/services", response_model=ServiceListResponse)
+@router.get(
+    "/services",
+    response_model=ServiceListResponse,
+    summary="Daftar layanan klinik",
+    responses={401: UNAUTHORIZED, 422: VALIDATION},
+)
 async def list_services(
     session: SessionDep,
     user: CurrentUser,

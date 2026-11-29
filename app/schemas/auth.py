@@ -25,6 +25,19 @@ class RegisterRequest(BaseModel):
 class RegisterResponse(BaseModel):
     """Bentuk ringkas sesuai contoh kontrak (tanpa nomor_wa)."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "3f2c9a52-0000-0000-0000-000000000001",
+                    "username": "siti95",
+                    "nama_lengkap": "Siti Aminah",
+                    "role": "pasien",
+                }
+            ]
+        }
+    )
+
     id: uuid.UUID
     username: str
     nama_lengkap: str
@@ -39,7 +52,20 @@ class LoginRequest(BaseModel):
 class AuthUser(BaseModel):
     """Objek Akun (dipakai di login dan /me)."""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "3f2c9a52-0000-0000-0000-000000000001",
+                    "username": "siti95",
+                    "nama_lengkap": "Siti Aminah",
+                    "nomor_wa": "081234567890",
+                    "role": "pasien",
+                }
+            ]
+        },
+    )
 
     id: uuid.UUID
     username: str
@@ -49,6 +75,25 @@ class AuthUser(BaseModel):
 
 
 class LoginResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "access_token": "eyJhbGciOi...",
+                    "token_type": "bearer",
+                    "expires_in": 3600,
+                    "user": {
+                        "id": "3f2c9a52-0000-0000-0000-000000000001",
+                        "username": "siti95",
+                        "nama_lengkap": "Siti Aminah",
+                        "nomor_wa": "081234567890",
+                        "role": "pasien",
+                    },
+                }
+            ]
+        }
+    )
+
     access_token: str
     token_type: str = "bearer"
     expires_in: int

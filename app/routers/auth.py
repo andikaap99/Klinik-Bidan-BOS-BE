@@ -14,12 +14,35 @@ from app.schemas.auth import (
     RegisterRequest,
     RegisterResponse,
 )
+from app.schemas.common import (
+    FORBIDDEN,
+    UNAUTHORIZED,
+    VALIDATION,
+    error_response,
+)
 from app.services import auth_service
+
+_USERNAME_TAKEN = error_response(
+    "Username sudah dipakai akun lain (tidak peka huruf besar/kecil)",
+    "USERNAME_TAKEN",
+    "Username sudah dipakai, pilih yang lain",
+)
+_INVALID_CREDENTIALS = error_response(
+    "Username atau password salah (pesan tidak membedakan keduanya)",
+    "INVALID_CREDENTIALS",
+    "Username atau password salah",
+)
 
 router = APIRouter(tags=["auth"])
 
 
-@router.post("/register", response_model=RegisterResponse, status_code=201)
+@router.post(
+    "/register",
+    response_model=RegisterResponse,
+    status_code=201,
+    summary="Register akun pasien",
+    responses={409: _USERNAME_TAKEN, 422: VALIDATION},
+)
 async def register(payload: RegisterRequest, session: SessionDep) -> RegisterResponse:
     """Publik. Satu-satunya cara membuat akun pasien (role selalu pasien)."""
     user = await auth_service.register_account(session, payload)
@@ -31,7 +54,12 @@ async def register(payload: RegisterRequest, session: SessionDep) -> RegisterRes
     )
 
 
-@router.post("/login", response_model=LoginResponse)
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    summary="Login dan dapatkan access token",
+    responses={401: _INVALID_CREDENTIALS, 422: VALIDATION},
+)
 async def login(payload: LoginRequest, session: SessionDep) -> LoginResponse:
     """Publik. Mengembalikan access_token (tanpa refresh token, sesuai arsitektur)."""
     user = await auth_service.authenticate(session, payload.username, payload.password)
@@ -44,13 +72,23 @@ async def login(payload: LoginRequest, session: SessionDep) -> LoginResponse:
     )
 
 
-@router.get("/me", response_model=AuthUser)
+@router.get(
+    "/me",
+    response_model=AuthUser,
+    summary="Lihat akun sendiri",
+    responses={401: UNAUTHORIZED},
+)
 async def me(user: CurrentUser) -> AuthUser:
     """Semua role. Rincian akun sendiri."""
     return AuthUser.model_validate(user)
 
 
-@router.patch("/me", response_model=AuthUser)
+@router.patch(
+    "/me",
+    response_model=AuthUser,
+    summary="Ubah nama / nomor WA akun sendiri",
+    responses={401: UNAUTHORIZED, 422: VALIDATION},
+)
 async def update_me(
     payload: MeUpdate, user: CurrentUser, session: SessionDep
 ) -> AuthUser:
@@ -59,7 +97,12 @@ async def update_me(
     return AuthUser.model_validate(updated)
 
 
-@router.post("/me/password", response_model=MessageResponse)
+@router.post(
+    "/me/password",
+    response_model=MessageResponse,
+    summary="Ganti password sendiri",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
 async def change_password(
     payload: PasswordChange, user: CurrentUser, session: SessionDep
 ) -> MessageResponse:

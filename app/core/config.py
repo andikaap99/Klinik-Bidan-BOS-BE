@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     app_name: str = "DSS Klinik Bersalin (BidanCare)"
     app_env: Literal["dev", "prod"] = "dev"
     timezone: str = "Asia/Jakarta"  # "hari ini" untuk aplikasi dan PostgreSQL
+    # URL publik untuk `servers` di OpenAPI (kosong = relatif ke host docs)
+    public_base_url: str = ""
 
     # ---------- Database ----------
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/dss_klinik"

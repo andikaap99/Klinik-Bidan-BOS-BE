@@ -36,7 +36,24 @@ class PatientUpdate(BaseModel):
 class PatientOut(BaseModel):
     """Objek Pasien (lengkap) — tanpa data internal (user_id, deleted_at, merge)."""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "3f2c9a52-0000-0000-0000-000000000002",
+                    "no_rm": "RM-000001",
+                    "nik": "3174012345678901",
+                    "nama_lengkap": "Siti Aminah",
+                    "tanggal_lahir": "1995-04-12",
+                    "jenis_kelamin": "P",
+                    "nama_penanggung_jawab": "Budi Santoso",
+                    "nomor_wa": "081234567890",
+                    "alamat": "Jl. Melati No. 5, Jakarta",
+                }
+            ]
+        },
+    )
 
     id: uuid.UUID
     no_rm: str
@@ -52,7 +69,21 @@ class PatientOut(BaseModel):
 class PatientItem(BaseModel):
     """Bentuk ringkas untuk daftar (kontrak 4.1)."""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "3f2c9a52-0000-0000-0000-000000000002",
+                    "no_rm": "RM-000001",
+                    "nama_lengkap": "Siti Aminah",
+                    "tanggal_lahir": "1995-04-12",
+                    "jenis_kelamin": "P",
+                    "nama_penanggung_jawab": "Budi Santoso",
+                }
+            ]
+        },
+    )
 
     id: uuid.UUID
     no_rm: str
@@ -63,6 +94,28 @@ class PatientItem(BaseModel):
 
 
 class PatientListResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "3f2c9a52-0000-0000-0000-000000000002",
+                            "no_rm": "RM-000001",
+                            "nama_lengkap": "Siti Aminah",
+                            "tanggal_lahir": "1995-04-12",
+                            "jenis_kelamin": "P",
+                            "nama_penanggung_jawab": "Budi Santoso",
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 20,
+                    "offset": 0,
+                }
+            ]
+        }
+    )
+
     items: list[PatientItem]
     total: int
     limit: int
