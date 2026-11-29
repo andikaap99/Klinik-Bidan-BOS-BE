@@ -8,24 +8,31 @@ Aturan arsitektur yang wajib:
   yang sama kecuali yang sebelumnya batal (409 VISIT_DUPLICATE).
 - Jendela pemesanan: hari ini sampai 7 hari ke depan (keputusan Jira
   2026-11-14), zona Asia/Jakarta.
+- Validasi jadwal (Jira 2.4.2): hari tutup dari `clinic_closures`
+  (409 CLINIC_CLOSED) dan kuota sesi berbasis durasi layanan
+  (409 QUOTA_EXCEEDED).
 """
 
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import ApiError
-from app.models import Patient, Service, User, Visit
+from app.models import ClinicClosure, Patient, Service, User, Visit
 from app.schemas.visit import VisitCreate
 
 _BOOKING_WINDOW_DAYS = 7
 _DUPLICATE_MESSAGE = "Pasien sudah terdaftar pada layanan ini di tanggal tersebut"
+_CLOSED_MESSAGE = "Klinik tutup pada tanggal tersebut, pilih tanggal lain"
+_QUOTA_MESSAGE = "Kuota sesi pada tanggal tersebut sudah penuh, pilih tanggal atau sesi lain"
 # Nama constraint partial unique index (pengaman race deteksi duplikat)
 _VISIT_DUP_CONSTRAINT = "visits_no_dup_active_uq"
+# Status yang masih memakan tempat di antrean (dihitung untuk kuota)
+_ACTIVE_STATUSES = ("antre", "diperiksa")
 
 
 def _today() -> date:
@@ -47,6 +54,59 @@ def _is_visit_duplicate(exc: IntegrityError) -> bool:
     return _VISIT_DUP_CONSTRAINT in str(exc) or _VISIT_DUP_CONSTRAINT in str(
         getattr(exc, "orig", "")
     )
+
+
+def _session_minutes(sesi: str) -> int:
+    """Panjang sesi (menit) dari konfigurasi; pagi 180, sore 300."""
+    settings = get_settings()
+    if sesi == "pagi_siang":
+        return settings.session_pagi_siang_minutes
+    return settings.session_sore_malam_minutes
+
+
+async def _check_closure(session: AsyncSession, visit_date: date, sesi: str) -> None:
+    """Hari tutup: baris `sesi IS NULL` = seharian, selain itu sesi tertentu."""
+    closure_id = await session.scalar(
+        select(ClinicClosure.id).where(
+            ClinicClosure.tanggal == visit_date,
+            or_(ClinicClosure.sesi.is_(None), ClinicClosure.sesi == sesi),
+        )
+    )
+    if closure_id is not None:
+        raise ApiError(code="CLINIC_CLOSED", message=_CLOSED_MESSAGE, status_code=409)
+
+
+async def _check_quota(
+    session: AsyncSession, visit_date: date, sesi: str, service: Service
+) -> None:
+    """Kuota sesi berbasis durasi layanan (Jira 2.4.2).
+
+    Diterima bila `avg_duration(layanan) <= sisa + toleransi`, dengan
+    sisa = panjang sesi - total durasi kunjungan aktif (`antre`/`diperiksa`).
+
+    Wajib dipanggil SETELAH `next_queue_number()`: baris `queue_counters`
+    (tanggal, sesi) sudah terkunci, sehingga dua booking bersamaan berjalan
+    berurutan dan kuota tidak bisa ditembus. Penolakan melempar ApiError
+    sebelum COMMIT, jadi transaksi rollback dan nomor antrean tidak terbakar.
+    """
+    session_minutes = _session_minutes(sesi)
+    if session_minutes <= 0:
+        return  # kuota belum dikonfigurasi: lewati validasi
+
+    used = await session.scalar(
+        select(func.coalesce(func.sum(Service.avg_duration_minutes), 0))
+        .select_from(Visit)
+        .join(Service, Service.id == Visit.service_id)
+        .where(
+            Visit.visit_date == visit_date,
+            Visit.sesi == sesi,
+            Visit.status.in_(_ACTIVE_STATUSES),
+        )
+    )
+    remaining = session_minutes - int(used or 0)
+    tolerance = max(get_settings().session_overflow_tolerance_minutes, 0)
+    if service.avg_duration_minutes > remaining + tolerance:
+        raise ApiError(code="QUOTA_EXCEEDED", message=_QUOTA_MESSAGE, status_code=409)
 
 
 async def create_visit(
@@ -71,7 +131,10 @@ async def create_visit(
     # 3. Jendela tanggal
     _validate_booking_window(data.visit_date)
 
-    # 4. Duplikat aktif (bukan batal) — cek dulu agar nomor antrean tidak terbakar
+    # 4. Hari tutup (clinic_closures): seharian atau sesi tertentu
+    await _check_closure(session, data.visit_date, data.sesi)
+
+    # 5. Duplikat aktif (bukan batal) — cek dulu agar nomor antrean tidak terbakar
     duplicate = await session.scalar(
         select(Visit.id).where(
             Visit.patient_id == data.patient_id,
@@ -83,12 +146,14 @@ async def create_visit(
     if duplicate is not None:
         raise ApiError(code="VISIT_DUPLICATE", message=_DUPLICATE_MESSAGE, status_code=409)
 
-    # 5. Transaksi pendek: nomor antrean + insert + commit
+    # 6. Transaksi pendek: nomor antrean (mengunci counter) + cek kuota +
+    #    insert + commit. Penolakan kuota me-rollback nomor sekaligus.
     queue_number = await session.scalar(
         text("SELECT next_queue_number(:d, CAST(:s AS visit_session))").bindparams(
             d=data.visit_date, s=data.sesi
         )
     )
+    await _check_quota(session, data.visit_date, data.sesi, service)
     visit = Visit(
         patient_id=data.patient_id,
         service_id=service.id,
