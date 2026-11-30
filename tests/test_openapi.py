@@ -19,6 +19,7 @@ EXPECTED_PATHS = {
     "/api/v1/patients",
     "/api/v1/patients/{patient_id}",
     "/api/v1/visits",
+    "/api/v1/visits/{visit_id}/cancel",
 }
 
 
@@ -68,6 +69,15 @@ async def test_booking_mendokumentasikan_semua_konflik_409(spec) -> None:
     assert {"VISIT_DUPLICATE", "CLINIC_CLOSED", "QUOTA_EXCEEDED"} <= kode
 
 
+async def test_cancel_mendokumentasikan_409_not_cancellable(spec) -> None:
+    op = spec["paths"]["/api/v1/visits/{visit_id}/cancel"]["post"]
+    contoh = op["responses"]["409"]["content"]["application/json"]["example"]
+    assert contoh["code"] == "VISIT_NOT_CANCELLABLE"
+    assert op["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/VisitDetail"
+    }
+
+
 async def test_schema_kunci_punya_contoh_response(spec) -> None:
     schemas = spec["components"]["schemas"]
     for nama in (
@@ -78,5 +88,6 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "PatientListResponse",
         "ServiceOut",
         "VisitCreated",
+        "VisitDetail",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"

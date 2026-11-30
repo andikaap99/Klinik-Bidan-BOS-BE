@@ -1,7 +1,7 @@
 """Skema request/response Registrasi Kunjungan (kontrak 6.1)."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -67,3 +67,64 @@ class VisitCreated(BaseModel):
     sesi: str
     queue_number: int
     status: str
+
+
+class PatientRef(BaseModel):
+    """Pasien ringkas di dalam objek kunjungan (kontrak §2)."""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "3f2c9a52-0000-0000-0000-000000000002",
+                    "no_rm": "RM-000001",
+                    "nama_lengkap": "Siti Aminah",
+                }
+            ]
+        },
+    )
+
+    id: uuid.UUID
+    no_rm: str
+    nama_lengkap: str
+
+
+class VisitDetail(BaseModel):
+    """Kunjungan detail (kontrak §2/§6.3): ringkas + keluhan & timestamp."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "9a1b2c3d-0000-0000-0000-000000000009",
+                    "patient": {
+                        "id": "3f2c9a52-0000-0000-0000-000000000002",
+                        "no_rm": "RM-000001",
+                        "nama_lengkap": "Siti Aminah",
+                    },
+                    "service": {"id": 1, "nama": "Pemeriksaan Ibu Hamil"},
+                    "visit_date": "2026-11-08",
+                    "sesi": "pagi_siang",
+                    "queue_number": 3,
+                    "status": "batal",
+                    "keluhan": "Mual berlebihan",
+                    "registered_at": "2026-11-07T20:10:00+07:00",
+                    "started_at": None,
+                    "finished_at": None,
+                }
+            ]
+        }
+    )
+
+    id: uuid.UUID
+    patient: PatientRef
+    service: ServiceRef
+    visit_date: date
+    sesi: str
+    queue_number: int
+    status: str
+    keluhan: str | None
+    registered_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None

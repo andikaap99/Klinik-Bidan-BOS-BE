@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.core.config import get_settings
 from app.db import get_session_factory
@@ -456,5 +456,254 @@ async def test_kuota_tidak_bisa_ditembus_paralel(
             )
         )
     assert counter == 1
+
+    await slot_bersih(d)
+
+
+# ---------- Pembatalan kunjungan (kontrak 6.5, Jira 2.5.1) ----------
+
+
+async def test_pasien_cancel_saat_antre_200_dan_nomor_tidak_dipakai_ulang(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Cancel oleh pemilik: status batal, bentuk detail, nomor berikutnya lebih besar."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    code, booked = await make_visit(p["id"], service_ids["IBU_HAMIL"], d.isoformat())
+    assert code == 201
+
+    res = await client.post(
+        f"/visits/{booked['id']}/cancel", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body) == {
+        "id", "patient", "service", "visit_date", "sesi", "queue_number",
+        "status", "keluhan", "registered_at", "started_at", "finished_at",
+    }
+    assert body["status"] == "batal"
+    assert body["patient"]["id"] == p["id"]
+    assert body["patient"]["no_rm"] == p["no_rm"]
+    assert set(body["service"]) == {"id", "nama"}
+
+    # Nomor lama tidak dipakai ulang: booking ulang dapat nomor lebih besar
+    code2, booked2 = await make_visit(p["id"], service_ids["IBU_HAMIL"], d.isoformat())
+    assert code2 == 201
+    assert booked2["queue_number"] > booked["queue_number"]
+
+    await slot_bersih(d)
+
+
+async def test_cancel_dua_kali_409(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat())
+    headers = pasien_account["headers"]
+    assert (await client.post(f"/visits/{booked['id']}/cancel", headers=headers)).status_code == 200
+
+    res = await client.post(f"/visits/{booked['id']}/cancel", headers=headers)
+    assert res.status_code == 409
+    assert res.json()["code"] == "VISIT_NOT_CANCELLABLE"
+
+    await slot_bersih(d)
+
+
+async def test_cancel_pasien_lain_404(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Kunjungan milik akun lain: 404 (bukan 403), sesuai kontrak."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat())
+
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (
+        await client.post("/login", json={"username": other, "password": "rahasia123"})
+    ).json()["access_token"]
+
+    res = await client.post(
+        f"/visits/{booked['id']}/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+
+    await slot_bersih(d)
+
+
+async def test_cancel_id_tidak_ada_404_dan_bukan_uuid_422(
+    client, pasien_account
+) -> None:
+    headers = pasien_account["headers"]
+    res = await client.post(f"/visits/{uuid.uuid4()}/cancel", headers=headers)
+    assert res.status_code == 404
+
+    res2 = await client.post("/visits/1/cancel", headers=headers)
+    assert res2.status_code == 422
+    assert res2.json()["code"] == "VALIDATION_ERROR"
+
+
+async def test_pasien_cancel_saat_diperiksa_409(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Pasien hanya boleh cancel saat `antre`; bidan boleh saat `diperiksa`."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat())
+
+    async with get_session_factory()() as session:
+        async with session.begin():
+            await session.execute(
+                update(Visit).where(Visit.id == booked["id"]).values(status="diperiksa")
+            )
+
+    res = await client.post(
+        f"/visits/{booked['id']}/cancel", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 409
+    assert res.json()["code"] == "VISIT_NOT_CANCELLABLE"
+
+    await slot_bersih(d)
+
+
+async def test_bidan_cancel_saat_diperiksa_200_dan_selesai_409(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    p1 = await make_patient()
+    _, booked1 = await make_visit(p1["id"], service_ids["USG"], d.isoformat())
+    async with get_session_factory()() as session:
+        async with session.begin():
+            await session.execute(
+                update(Visit).where(Visit.id == booked1["id"]).values(status="diperiksa")
+            )
+    res = await client.post(f"/visits/{booked1['id']}/cancel", headers=bidan)
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "batal"
+
+    # Status selesai tidak bisa dibatalkan siapa pun
+    p2 = await make_patient()
+    _, booked2 = await make_visit(p2["id"], service_ids["USG"], d.isoformat())
+    async with get_session_factory()() as session:
+        async with session.begin():
+            await session.execute(
+                update(Visit).where(Visit.id == booked2["id"]).values(status="selesai")
+            )
+    res2 = await client.post(f"/visits/{booked2['id']}/cancel", headers=bidan)
+    assert res2.status_code == 409
+    assert res2.json()["code"] == "VISIT_NOT_CANCELLABLE"
+
+    await slot_bersih(d)
+
+
+async def test_cancel_membebaskan_kuota_sesi(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+) -> None:
+    """Kunjungan batal tidak dihitung kuota, jadi slot bisa dipakai lagi."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    set_kuota(pagi=60, toleransi=0)
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    _, booked = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat())
+    # Sesi penuh: booking berikutnya ditolak
+    code, body = await make_visit(p2["id"], service_ids["BEROBAT"], d.isoformat())
+    assert code == 409 and body["code"] == "QUOTA_EXCEEDED"
+
+    # Setelah dibatalkan, slot terbebas
+    assert (
+        await client.post(
+            f"/visits/{booked['id']}/cancel", headers=pasien_account["headers"]
+        )
+    ).status_code == 200
+    code2, _ = await make_visit(p2["id"], service_ids["BEROBAT"], d.isoformat())
+    assert code2 == 201
+
+    await slot_bersih(d)
+
+
+# ---------- Persalinan (IBU_BERSALIN) & kuota ----------
+
+
+async def test_persalinan_tetap_bisa_daftar_saat_sesi_penuh(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+) -> None:
+    """Persalinan (durasi 0) tidak boleh tertahan kuota sesi yang sudah penuh."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    set_kuota(pagi=60, toleransi=0)
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    code1, _ = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat())
+    assert code1 == 201  # sesi terpakai 60/60
+
+    code2, body2 = await make_visit(
+        p2["id"], service_ids["IBU_BERSALIN"], d.isoformat()
+    )
+    assert code2 == 201, body2
+    assert body2["service"]["id"] == service_ids["IBU_BERSALIN"]
+
+    await slot_bersih(d)
+
+
+async def test_persalinan_tetap_bisa_daftar_saat_sisa_negatif(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+) -> None:
+    """Saat kuota terpakai melebihi panjang sesi (sisa negatif), persalinan lolos.
+
+    Sesi 60 menit + toleransi 45: IBU_HAMIL 60 lalu BEROBAT 45 membuat
+    sisa = -45. Layanan berdurasi tetap ditolak, persalinan (0 menit) diterima.
+    """
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    set_kuota(pagi=60, toleransi=45)
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    p3 = await make_patient()
+    assert (await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat()))[0] == 201
+    # 45 <= 0 + 45 -> masuk lewat toleransi, sisa menjadi -45
+    assert (await make_visit(p2["id"], service_ids["BEROBAT"], d.isoformat()))[0] == 201
+
+    # Sisa -45: layanan berdurasi tidak muat lagi
+    code_kb, body_kb = await make_visit(p3["id"], service_ids["KB"], d.isoformat())
+    assert code_kb == 409, body_kb
+    assert body_kb["code"] == "QUOTA_EXCEEDED"
+
+    # Persalinan (0 menit) tetap bisa daftar
+    p4 = await make_patient()
+    code, body = await make_visit(p4["id"], service_ids["IBU_BERSALIN"], d.isoformat())
+    assert code == 201, body
+
+    await slot_bersih(d)
+
+
+async def test_persalinan_di_hari_tutup_tetap_409(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, add_closure
+) -> None:
+    """Klinik tutup = bidan tidak ada, termasuk untuk persalinan."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    await add_closure(d, alasan="Libur nasional")
+
+    p = await make_patient()
+    code, body = await make_visit(p["id"], service_ids["IBU_BERSALIN"], d.isoformat())
+    assert code == 409
+    assert body["code"] == "CLINIC_CLOSED"
 
     await slot_bersih(d)

@@ -1,10 +1,11 @@
-"""Router Registrasi Kunjungan (kontrak 6.1). Get/daftar kunjungan menyusul."""
+"""Router Registrasi Kunjungan (kontrak 6.1 + 6.5). Get/daftar kunjungan menyusul."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.core.security import require_role
+from app.core.security import CurrentUser, require_role
 from app.db import SessionDep
 from app.models import User
 from app.schemas.common import (
@@ -13,8 +14,9 @@ from app.schemas.common import (
     UNAUTHORIZED,
     VALIDATION,
     error_examples,
+    error_response,
 )
-from app.schemas.visit import VisitCreate, VisitCreated
+from app.schemas.visit import VisitCreate, VisitCreated, VisitDetail
 from app.services import visit_service
 
 PasienOnly = Annotated[User, Depends(require_role("pasien"))]
@@ -95,3 +97,35 @@ async def create_visit(
         queue_number=visit.queue_number,
         status=visit.status,
     )
+
+
+@router.post(
+    "/visits/{visit_id}/cancel",
+    response_model=VisitDetail,
+    summary="Batalkan kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        403: FORBIDDEN,
+        404: NOT_FOUND,
+        409: error_response(
+            "Status kunjungan tidak mengizinkan pembatalan",
+            "VISIT_NOT_CANCELLABLE",
+            "Kunjungan ini tidak bisa dibatalkan pada status sekarang",
+        ),
+        422: VALIDATION,
+    },
+)
+async def cancel_visit(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> VisitDetail:
+    """Batalkan kunjungan (kontrak 6.5).
+
+    - Pasien pemilik hanya boleh saat `antre`; kunjungan milik akun lain 404.
+    - Bidan boleh saat `antre` atau `diperiksa`.
+    - Status `selesai`/`batal` ditolak 409 `VISIT_NOT_CANCELLABLE`.
+    - Nomor antrean tidak dipakai ulang (antrean bisa melompat) dan kuota
+      sesi otomatis terbebas.
+    """
+    visit = await visit_service.cancel_visit(session, user, visit_id)
+    patient, service = await visit_service.get_visit_detail_context(session, visit)
+    return VisitDetail(**visit_service.visit_detail(visit, patient, service))

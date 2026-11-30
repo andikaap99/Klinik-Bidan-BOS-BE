@@ -13,10 +13,11 @@ Aturan arsitektur yang wajib:
   (409 QUOTA_EXCEEDED).
 """
 
+import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,10 @@ def _validate_booking_window(visit_date: date) -> None:
             message=f"Tanggal kunjungan harus hari ini sampai {_BOOKING_WINDOW_DAYS} hari ke depan",
             status_code=422,
         )
+
+
+def _visit_not_found() -> ApiError:
+    return ApiError(code="NOT_FOUND", message="Kunjungan tidak ditemukan", status_code=404)
 
 
 def _is_visit_duplicate(exc: IntegrityError) -> bool:
@@ -88,10 +93,17 @@ async def _check_quota(
     (tanggal, sesi) sudah terkunci, sehingga dua booking bersamaan berjalan
     berurutan dan kuota tidak bisa ditembus. Penolakan melempar ApiError
     sebelum COMMIT, jadi transaksi rollback dan nomor antrean tidak terbakar.
+
+    Layanan berdurasi 0 menit (`IBU_BERSALIN`) selalu lolos: persalinan tidak
+    boleh tertahan kuota, dan tanpa guard ini sisa negatif (saat toleransi
+    terisi) akan menolaknya.
     """
     session_minutes = _session_minutes(sesi)
     if session_minutes <= 0:
         return  # kuota belum dikonfigurasi: lewati validasi
+
+    if service.avg_duration_minutes <= 0:
+        return  # layanan tanpa durasi (persalinan) tidak memakai kuota
 
     used = await session.scalar(
         select(func.coalesce(func.sum(Service.avg_duration_minutes), 0))
@@ -177,3 +189,87 @@ async def create_visit(
         raise
     await session.refresh(visit)
     return visit, service
+
+
+# Status yang boleh dibatalkan per role (kontrak 6.5).
+_CANCELLABLE = {
+    "pasien": ("antre",),
+    "bidan": ("antre", "diperiksa"),
+}
+
+
+def _not_cancellable() -> ApiError:
+    return ApiError(
+        code="VISIT_NOT_CANCELLABLE",
+        message="Kunjungan ini tidak bisa dibatalkan pada status sekarang",
+        status_code=409,
+    )
+
+
+async def get_visit_detail_context(
+    session: AsyncSession, visit: Visit
+) -> tuple[Patient, Service]:
+    """Pasien & layanan untuk menyusun Kunjungan detail (tanpa relationship)."""
+    patient = await session.get(Patient, visit.patient_id)
+    service = await session.get(Service, visit.service_id)
+    return patient, service
+
+
+def visit_detail(visit: Visit, patient: Patient, service: Service) -> dict:
+    """Bentuk Kunjungan detail sesuai kontrak §2/§6.3 (dipakai router)."""
+    return {
+        "id": visit.id,
+        "patient": {
+            "id": patient.id,
+            "no_rm": patient.no_rm,
+            "nama_lengkap": patient.nama_lengkap,
+        },
+        "service": {"id": service.id, "nama": service.nama},
+        "visit_date": visit.visit_date,
+        "sesi": visit.sesi,
+        "queue_number": visit.queue_number,
+        "status": visit.status,
+        "keluhan": visit.keluhan,
+        "registered_at": visit.registered_at,
+        "started_at": visit.started_at,
+        "finished_at": visit.finished_at,
+    }
+
+
+async def cancel_visit(session: AsyncSession, user: User, visit_id: uuid.UUID) -> Visit:
+    """Batalkan kunjungan (kontrak 6.5).
+
+    - Pasien hanya pemilik dan hanya saat `antre`; milik orang lain 404.
+    - Bidan boleh saat `antre` atau `diperiksa`.
+    - Selain itu 409 VISIT_NOT_CANCELLABLE.
+
+    Nomor antrean tidak dikembalikan ke counter (gap), dan kuota sesi otomatis
+    terbebas karena perhitungan kuota hanya menjumlah status aktif.
+    """
+    allowed = _CANCELLABLE.get(user.role)
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise _visit_not_found()
+    if user.role == "pasien":
+        patient = await session.get(Patient, visit.patient_id)
+        if patient is None or patient.user_id != user.id:
+            raise _visit_not_found()
+    if allowed is None:
+        raise ApiError(
+            code="FORBIDDEN",
+            message="Role ini tidak bisa membatalkan kunjungan",
+            status_code=403,
+        )
+
+    # UPDATE bersyarat: dua request cancel bersamaan tidak dua-duanya sukses.
+    result = await session.execute(
+        update(Visit)
+        .where(Visit.id == visit_id, Visit.status.in_(allowed))
+        .values(status="batal", updated_at=func.now())
+    )
+    if result.rowcount == 0:
+        await session.rollback()
+        raise _not_cancellable()
+    await session.commit()
+    await session.refresh(visit)
+    return visit
