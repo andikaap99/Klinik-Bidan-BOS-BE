@@ -102,6 +102,181 @@ def _contoh(op: dict, code: int) -> list[dict]:
     return []
 
 
+def _resolve(spec: dict, schema: dict) -> dict:
+    """Resolusi `$ref` satu tingkat (cukup untuk komponen lokal)."""
+    if "$ref" in schema:
+        nama = schema["$ref"].split("/")[-1]
+        return spec["components"]["schemas"][nama]
+    return schema
+
+
+# Kode error yang boleh muncul (kontrak §1 + kode implementasi)
+KODE_ERROR_TERDAFTAR = {
+    "BAD_REQUEST",
+    "INVALID_CREDENTIALS",
+    "TOKEN_EXPIRED",
+    "FORBIDDEN",
+    "NOT_FOUND",
+    "METHOD_NOT_ALLOWED",
+    "VALIDATION_ERROR",
+    "USERNAME_TAKEN",
+    "PATIENT_EXISTS",
+    "VISIT_DUPLICATE",
+    "VISIT_NOT_CANCELLABLE",
+    "CLINIC_CLOSED",
+    "QUOTA_EXCEEDED",
+    "DB_UNAVAILABLE",
+    "INTERNAL_ERROR",
+}
+
+# Endpoint khusus pasien (bidan harus 403) — dijaga agar 403 terdokumentasi
+ENDPOINT_KHUSUS_PASIEN = {
+    "/api/v1/patients": ["get", "post"],
+}
+
+
+async def test_semua_operasi_punya_summary_dan_description(spec) -> None:
+    """Swagger harus menjelaskan endpoint, bukan cuma 'Create Visit' otomatis."""
+    kurang = []
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            if not op.get("summary"):
+                kurang.append(f"{method.upper()} {path} tanpa summary")
+            if not (op.get("description") or "").strip():
+                kurang.append(f"{method.upper()} {path} tanpa description")
+            if (op.get("summary") or "").lower().startswith(
+                ("create ", "read ", "update ", "get ", "post ")
+            ):
+                kurang.append(f"{method.upper()} {path} summary masih bahasa Inggris otomatis")
+    assert not kurang, kurang
+
+
+async def test_tag_operasi_terdaftar_di_metadata(spec) -> None:
+    """Tag tak terdaftar membuat pengelompokan Swagger tanpa penjelasan."""
+    terdaftar = {tag["name"] for tag in spec.get("tags", [])}
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            for tag in op.get("tags", []):
+                assert tag in terdaftar, f"{method.upper()} {path} memakai tag liar: {tag}"
+
+
+async def test_semua_status_error_memakai_ErrorResponse(spec) -> None:
+    """Semua 4xx/5xx harus envelope kontrak, bukan bentuk bawaan FastAPI."""
+    menyimpang = []
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            for code, resp in op["responses"].items():
+                if not (code.startswith("4") or code.startswith("5")):
+                    continue
+                schema = resp.get("content", {}).get("application/json", {}).get("schema")
+                if not schema or schema.get("$ref") != "#/components/schemas/ErrorResponse":
+                    menyimpang.append(f"{method.upper()} {path} {code} -> {schema}")
+    assert not menyimpang, menyimpang
+
+
+async def test_kode_error_dalam_contoh_terdaftar(spec) -> None:
+    """Contoh error tidak boleh memakai kode karangan di luar daftar kontrak."""
+    asing = []
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            for code, _resp in op["responses"].items():
+                if not (code.startswith("4") or code.startswith("5")):
+                    continue
+                for contoh in _contoh(op, int(code)):
+                    if contoh.get("code") not in KODE_ERROR_TERDAFTAR:
+                        asing.append(f"{method.upper()} {path} {code} -> {contoh.get('code')}")
+    assert not asing, asing
+
+
+async def test_contoh_response_2xx_sesuai_schema(spec) -> None:
+    """Contoh response tidak boleh kehilangan field wajib atau menambah field asing."""
+    masalah = []
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            for code, resp in op["responses"].items():
+                if not code.startswith("2"):
+                    continue
+                media = resp.get("content", {}).get("application/json", {})
+                schema = _resolve(spec, media.get("schema", {}))
+                if not schema.get("properties"):
+                    continue
+                wajib = set(schema.get("required", schema["properties"]))
+                untuk_semua = [*(m.get("example") for m in [media] if m),
+                               *[v["value"] for v in media.get("examples", {}).values()]]
+                for contoh in filter(None, untuk_semua):
+                    if not isinstance(contoh, dict):
+                        continue
+                    asing = set(contoh) - set(schema["properties"])
+                    hilang = wajib - set(contoh)
+                    if asing or hilang:
+                        masalah.append(
+                            f"{method.upper()} {path} {code}: asing={sorted(asing)} "
+                            f"hilang={sorted(hilang)}"
+                        )
+    assert not masalah, masalah
+
+
+async def test_contoh_schema_komponen_sesuai_properties(spec) -> None:
+    """`examples` di schema komponen: field wajib lengkap, tanpa field asing.
+
+    Field opsional boleh tidak muncul di contoh (mis. PATCH parsial). Field
+    bertipe nullable (mis. `started_at`) juga boleh absen karena Pydantic
+    membuang nilai `null` dari contoh schema.
+    """
+
+    def boleh_null(schema_prop: dict) -> bool:
+        if schema_prop.get("type") == "null":
+            return True
+        return any(v.get("type") == "null" for v in schema_prop.get("anyOf", []))
+
+    masalah = []
+    for nama, schema in spec["components"]["schemas"].items():
+        contoh = schema.get("examples")
+        if not contoh:
+            continue
+        props = schema.get("properties", {})
+        wajib = {
+            f for f in schema.get("required", []) if not boleh_null(props.get(f, {}))
+        }
+        for item in contoh:
+            if not isinstance(item, dict):
+                continue
+            asing = set(item) - set(props)
+            hilang = wajib - set(item)
+            if asing or hilang:
+                masalah.append(f"{nama}: asing={sorted(asing)} hilang={sorted(hilang)}")
+    assert not masalah, masalah
+
+
+async def test_endpoint_khusus_pasien_mendokumentasikan_403(spec) -> None:
+    """Bidan memakai endpoint pasien -> 403, jadi harus terdokumentasi."""
+    for path, methods in ENDPOINT_KHUSUS_PASIEN.items():
+        for method in methods:
+            op = spec["paths"][path][method]
+            assert "403" in op["responses"], f"{method.upper()} {path} tanpa 403"
+
+
+async def test_datetime_di_spec_tetap_string(spec) -> None:
+    """Serializer lokal (LocalDatetime) tidak boleh mengubah tipe jadi object."""
+    props = spec["components"]["schemas"]["VisitDetail"]["properties"]
+    assert props["registered_at"]["type"] == "string"
+    assert props["started_at"]["anyOf"][0]["type"] == "string"
+    assert props["finished_at"]["anyOf"][0]["type"] == "string"
+
+
+async def test_security_sesuai_kontrak(spec) -> None:
+    """Publik vs terproteksi harus cocok dengan kontrak."""
+    publik = {"/api/v1/health", "/api/v1/register", "/api/v1/login"}
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            if path in publik:
+                assert not op.get("security"), f"{method.upper()} {path} seharusnya publik"
+            else:
+                assert op.get("security") == [{"HTTPBearer": []}], (
+                    f"{method.upper()} {path} harus memakai HTTPBearer"
+                )
+
+
 async def test_contoh_403_sama_dengan_pesan_nyata(client, bidan_token) -> None:
     """Contoh 403 di Swagger harus memakai pesan yang benar-benar dikirim."""
     # Endpoint khusus pasien dipanggil bidan -> "Role tidak diizinkan ..."
