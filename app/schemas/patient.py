@@ -13,6 +13,28 @@ _NIK_PATTERN = r"^[0-9]{16}$"
 class PatientCreate(BaseModel):
     """Wajib: nama_lengkap, tanggal_lahir, jenis_kelamin. Lainnya opsional."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "nik": "3174012345678901",
+                    "nama_lengkap": "Siti Aminah",
+                    "tanggal_lahir": "1995-04-12",
+                    "jenis_kelamin": "P",
+                    "nama_penanggung_jawab": "Budi Santoso",
+                    "nomor_wa": "081234567890",
+                    "alamat": "Jl. Melati No. 5, Jakarta",
+                },
+                {
+                    "nama_lengkap": "Bayi Siti",
+                    "tanggal_lahir": "2026-11-20",
+                    "jenis_kelamin": "L",
+                    "nama_penanggung_jawab": "Siti Aminah",
+                },
+            ]
+        }
+    )
+
     nik: str | None = Field(default=None, pattern=_NIK_PATTERN)
     nama_lengkap: str = Field(min_length=1, max_length=100)
     tanggal_lahir: date
@@ -24,6 +46,12 @@ class PatientCreate(BaseModel):
 
 class PatientUpdate(BaseModel):
     """PATCH — NIK tidak bisa diubah (tidak ada di sini)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"alamat": "Jl. Mawar No. 9, Jakarta"}]
+        }
+    )
 
     nama_lengkap: str | None = Field(default=None, min_length=1, max_length=100)
     tanggal_lahir: date | None = None

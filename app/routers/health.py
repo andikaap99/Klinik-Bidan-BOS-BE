@@ -17,11 +17,17 @@ router = APIRouter(tags=["sistem"])
     "/health",
     summary="Health check server & database",
     responses={
+        200: {
+            "description": "Server hidup dan query ke database berhasil",
+            "content": {
+                "application/json": {"example": {"status": "ok", "db": "ok"}}
+            },
+        },
         503: error_response(
             "Database tidak bisa dihubungi (Compose healthcheck ikut gagal)",
             "DB_UNAVAILABLE",
             "Database tidak tersedia",
-        )
+        ),
     },
 )
 async def health(session: SessionDep) -> dict[str, str]:

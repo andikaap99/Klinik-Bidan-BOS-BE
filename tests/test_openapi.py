@@ -144,3 +144,71 @@ async def test_contoh_401_terdokumentasi(client) -> None:
     assert {"code": res.json()["code"], "message": res.json()["message"]} in contoh
     # Varian kedaluwarsa tetap terdokumentasi
     assert any(c["code"] == "TOKEN_EXPIRED" for c in contoh)
+
+
+async def test_semua_request_body_punya_contoh(spec) -> None:
+    """Swagger harus menampilkan contoh JSON, bukan hanya tipe field."""
+    kurang = []
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            body = op.get("requestBody")
+            if not body:
+                continue
+            media = body["content"]["application/json"]
+            schema_name = media.get("schema", {}).get("$ref", "").split("/")[-1]
+            punya = (
+                "example" in media
+                or "examples" in media
+                or bool(spec["components"]["schemas"].get(schema_name, {}).get("examples"))
+            )
+            if not punya:
+                kurang.append(f"{method.upper()} {path}")
+    assert not kurang, f"request body tanpa contoh: {kurang}"
+
+
+async def test_request_body_mengikuti_aturan_validasi(spec) -> None:
+    """Contoh di Swagger harus lolos aturan schema (bukan contoh asal-asalan)."""
+    from pydantic import TypeAdapter
+
+    import app.schemas.auth as auth_schemas
+    import app.schemas.patient as patient_schemas
+
+    pasangan = {
+        "RegisterRequest": auth_schemas.RegisterRequest,
+        "LoginRequest": auth_schemas.LoginRequest,
+        "MeUpdate": auth_schemas.MeUpdate,
+        "PasswordChange": auth_schemas.PasswordChange,
+        "PatientCreate": patient_schemas.PatientCreate,
+        "PatientUpdate": patient_schemas.PatientUpdate,
+    }
+    for nama, model in pasangan.items():
+        contoh = spec["components"]["schemas"][nama].get("examples")
+        assert contoh, f"{nama} belum punya contoh request"
+        adapter = TypeAdapter(model)
+        for item in contoh:
+            adapter.validate_python(item)  # raise bila contoh melanggar aturan
+
+
+async def test_contoh_response_200_ada_untuk_health_dan_password(spec) -> None:
+    health = spec["paths"]["/api/v1/health"]["get"]["responses"]["200"]
+    assert health["content"]["application/json"]["example"] == {
+        "status": "ok",
+        "db": "ok",
+    }
+
+    pwd = spec["paths"]["/api/v1/me/password"]["post"]["responses"]["200"]
+    assert pwd["content"]["application/json"]["example"] == {
+        "message": "Password berhasil diubah"
+    }
+
+
+async def test_services_menjelaskan_dua_bentuk_response(spec) -> None:
+    media = spec["paths"]["/api/v1/services"]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]
+    contoh = media["examples"]
+    assert set(contoh) == {"pasien", "bidan"}
+    assert "avg_duration_minutes" not in contoh["pasien"]["value"]["items"][0]
+    assert "avg_duration_minutes" in contoh["bidan"]["value"]["items"][0]
+    deskripsi = spec["paths"]["/api/v1/services"]["get"]["description"] or ""
+    assert "avg_duration_minutes" in deskripsi
