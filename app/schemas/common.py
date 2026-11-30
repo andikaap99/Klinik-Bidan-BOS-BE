@@ -6,7 +6,28 @@ Swagger UI menampilkan bentuk error yang benar — bukan `HTTPValidationError`
 bawaan FastAPI yang tidak pernah dikirim aplikasi.
 """
 
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime
+from typing import Annotated
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+
+from app.core.config import get_settings
+
+
+def _to_local_iso(value: datetime) -> str:
+    """Timestamp ISO 8601 dengan offset zona aplikasi (kontrak §1: `+07:00`).
+
+    PostgreSQL/asyncpg mengembalikan `timestamptz` sebagai UTC (`...Z`),
+    padahal kontrak mewajibkan waktu Asia/Jakarta.
+    """
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=ZoneInfo("UTC"))
+    return value.astimezone(ZoneInfo(get_settings().timezone)).isoformat()
+
+
+# Tipe datetime untuk response: selalu diserialisasi ke zona aplikasi.
+LocalDatetime = Annotated[datetime, PlainSerializer(_to_local_iso, return_type=str)]
 
 
 class ErrorResponse(BaseModel):

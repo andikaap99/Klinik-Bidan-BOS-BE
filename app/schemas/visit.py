@@ -1,10 +1,12 @@
 """Skema request/response Registrasi Kunjungan (kontrak 6.1)."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.common import LocalDatetime
 
 
 class VisitCreate(BaseModel):
@@ -125,6 +127,6 @@ class VisitDetail(BaseModel):
     queue_number: int
     status: str
     keluhan: str | None
-    registered_at: datetime
-    started_at: datetime | None
-    finished_at: datetime | None
+    registered_at: LocalDatetime
+    started_at: LocalDatetime | None
+    finished_at: LocalDatetime | None

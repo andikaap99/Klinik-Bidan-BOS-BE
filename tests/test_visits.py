@@ -707,3 +707,28 @@ async def test_persalinan_di_hari_tutup_tetap_409(
     assert body["code"] == "CLINIC_CLOSED"
 
     await slot_bersih(d)
+
+
+async def test_timestamp_response_pakai_zona_jakarta(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Kontrak §1: waktu ISO 8601 dengan offset +07:00, bukan UTC 'Z'."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+    res = await client.post(
+        f"/visits/{booked['id']}/cancel", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 200
+    registered = res.json()["registered_at"]
+    assert registered.endswith("+07:00"), registered
+    assert not registered.endswith("Z")
+
+    # Nilai yang sama dengan versi UTC-nya (hanya zona yang berbeda)
+    from datetime import datetime as dt
+
+    parsed = dt.fromisoformat(registered)
+    assert parsed.utcoffset().total_seconds() == 7 * 3600
+
+    await slot_bersih(d)
