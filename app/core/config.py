@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     app_name: str = "DSS Klinik Bersalin (BidanCare)"
     app_env: Literal["dev", "prod"] = "dev"
     timezone: str = "Asia/Jakarta"  # "hari ini" untuk aplikasi dan PostgreSQL
+    # URL publik untuk `servers` di OpenAPI (kosong = relatif ke host docs)
+    public_base_url: str = ""
 
     # ---------- Database ----------
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/dss_klinik"
@@ -31,6 +33,14 @@ class Settings(BaseSettings):
 
     # ---------- CORS (frontend Vue) ----------
     cors_origins: str | list[str] = []
+
+    # ---------- Jam praktik & kuota sesi (Jira 2.4.2) ----------
+    # Panjang sesi dalam menit. Sesi pagi 09:00-12:00, sore 16:00-21:00.
+    # Nilai <= 0 menonaktifkan validasi kuota (bila klinik belum menetapkan).
+    session_pagi_siang_minutes: int = 180
+    session_sore_malam_minutes: int = 300
+    # Toleransi menit di luar panjang sesi (keputusan: nilai X menyusul klinik)
+    session_overflow_tolerance_minutes: int = 15
 
     # ---------- Keputusan sementara (lihat percakapan: admin via bidan) ----------
     admin_endpoints_allow_bidan: bool = True

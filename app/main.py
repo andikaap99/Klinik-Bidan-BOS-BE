@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
@@ -39,9 +40,47 @@ async def lifespan(app: FastAPI):
     await dispose_engine()
 
 
+_OPENAPI_DESCRIPTION = """
+Backend **DSS Klinik Bersalin (BidanCare)**.
+
+- Semua response berupa JSON object; error selalu `{ "code", "message" }`.
+- Autentikasi: `Authorization: Bearer <access_token>` dari `POST /api/v1/login`
+  (tanpa refresh token).
+- Kontrak lengkap ada di `.agents/instructions/api_contract.md`.
+- Tanggal `YYYY-MM-DD`; waktu ISO 8601 dengan `+07:00` (Asia/Jakarta).
+""".strip()
+
+_OPENAPI_TAGS = [
+    {"name": "sistem", "description": "Health check server & database."},
+    {
+        "name": "auth",
+        "description": "Register pasien, login, dan pengelolaan akun sendiri.",
+    },
+    {
+        "name": "pasien",
+        "description": (
+            "Profil pasien milik akun (diri sendiri, bayi, anggota keluarga). "
+            "Bidan hanya bisa membaca detail; data milik akun lain 404."
+        ),
+    },
+    {
+        "name": "layanan",
+        "description": "Master layanan klinik (read-only, di-seed migrasi).",
+    },
+    {
+        "name": "kunjungan",
+        "description": (
+            "Registrasi online, nomor antrean, estimasi, dan antrian aktif. "
+            "Tidak ada pendaftaran walk-in."
+        ),
+    },
+]
+
 app = FastAPI(
     title="DSS Klinik Bersalin (BidanCare)",
     version="0.1.0",
+    description=_OPENAPI_DESCRIPTION,
+    openapi_tags=_OPENAPI_TAGS,
     lifespan=lifespan,
     docs_url="/api/v1/docs",
     redoc_url=None,
@@ -61,3 +100,24 @@ app.add_middleware(
 
 register_exception_handlers(app)
 app.include_router(api_router, prefix="/api/v1")
+
+
+def _custom_openapi() -> dict:
+    """OpenAPI dari kode + `servers` opsional untuk akses lewat tunnel/proxy."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+        tags=_OPENAPI_TAGS,
+    )
+    base_url = get_settings().public_base_url.strip()
+    if base_url:
+        schema["servers"] = [{"url": base_url.rstrip("/")}]
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _custom_openapi

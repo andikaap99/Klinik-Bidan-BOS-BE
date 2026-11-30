@@ -1,10 +1,16 @@
 """Tests Registrasi Kunjungan (kontrak 6.1): booking + nomor antrean atomik."""
 
+import asyncio
 import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import delete, func, select
+
+from app.core.config import get_settings
+from app.db import get_session_factory
+from app.models import ClinicClosure, QueueCounter, Visit
 
 pytestmark = pytest.mark.asyncio
 
@@ -13,6 +19,69 @@ TZ = ZoneInfo("Asia/Jakarta")
 
 def _today() -> date:
     return datetime.now(TZ).date()
+
+
+@pytest.fixture(autouse=True)
+def kuota_nonaktif(monkeypatch):
+    """Default test: kuota dimatikan (panjang sesi 0) agar sisa data run lain
+    tidak mengganggu. Test kuota memanggil `set_kuota(...)` untuk menyalakannya."""
+    base = get_settings()
+    monkeypatch.setattr(
+        "app.services.visit_service.get_settings",
+        lambda: base.model_copy(
+            update={"session_pagi_siang_minutes": 0, "session_sore_malam_minutes": 0}
+        ),
+    )
+
+
+@pytest.fixture
+def set_kuota(monkeypatch):
+    """Nyalakan kuota dengan panjang sesi & toleransi tertentu (menit)."""
+
+    def _set(pagi: int = 0, sore: int = 0, toleransi: int = 0) -> None:
+        base = get_settings()
+        monkeypatch.setattr(
+            "app.services.visit_service.get_settings",
+            lambda: base.model_copy(
+                update={
+                    "session_pagi_siang_minutes": pagi,
+                    "session_sore_malam_minutes": sore,
+                    "session_overflow_tolerance_minutes": toleransi,
+                }
+            ),
+        )
+
+    return _set
+
+
+@pytest.fixture
+async def slot_bersih():
+    """Bersihkan kunjungan/counter/closure pada satu tanggal (isolasi test)."""
+
+    async def _clean(d: date) -> None:
+        async with get_session_factory()() as session:
+            async with session.begin():
+                await session.execute(delete(Visit).where(Visit.visit_date == d))
+                await session.execute(
+                    delete(QueueCounter).where(QueueCounter.visit_date == d)
+                )
+                await session.execute(
+                    delete(ClinicClosure).where(ClinicClosure.tanggal == d)
+                )
+
+    return _clean
+
+
+@pytest.fixture
+async def add_closure():
+    """Sisipkan baris hari tutup: sesi None = seharian, selain itu sesi tertentu."""
+
+    async def _add(d: date, sesi: str | None = None, alasan: str | None = None) -> None:
+        async with get_session_factory()() as session:
+            async with session.begin():
+                session.add(ClinicClosure(tanggal=d, sesi=sesi, alasan=alasan))
+
+    return _add
 
 
 @pytest.fixture
@@ -241,8 +310,6 @@ async def test_dua_booking_paralel_nomor_unik(
     client, pasien_account, make_patient, make_visit, service_ids
 ) -> None:
     """Dua request bersamaan di sesi sama: nomor harus unik & berurutan (atomic)."""
-    import asyncio
-
     p1 = await make_patient()
     p2 = await make_patient()
     d = (_today() + timedelta(days=3)).isoformat()  # tanggal segar agar counter bersih
@@ -255,3 +322,139 @@ async def test_dua_booking_paralel_nomor_unik(
     assert codes == [201, 201], results
     numbers = sorted(body["queue_number"] for _, body in results)
     assert numbers[1] == numbers[0] + 1  # berurutan tanpa tabrakan
+
+
+# ---------- Validasi jadwal: hari tutup (Jira 2.4.2) ----------
+
+
+async def test_booking_hari_tutup_seharian_409(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, add_closure
+) -> None:
+    """clinic_closures dengan sesi NULL menutup semua sesi di tanggal itu."""
+    d = _today() + timedelta(days=4)
+    await slot_bersih(d)
+    await add_closure(d, alasan="Libur nasional")
+
+    p = await make_patient()
+    code1, body1 = await make_visit(p["id"], service_ids["USG"], d.isoformat())
+    assert code1 == 409
+    assert body1["code"] == "CLINIC_CLOSED"
+    code2, body2 = await make_visit(
+        p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam"
+    )
+    assert code2 == 409
+    assert body2["code"] == "CLINIC_CLOSED"
+
+    await slot_bersih(d)  # bersihkan closure agar test lain tidak terpengaruh
+
+
+async def test_booking_tutup_per_sesi_409(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, add_closure
+) -> None:
+    """Closure dengan sesi tertentu hanya memblokir sesi itu."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    await add_closure(d, sesi="pagi_siang", alasan="Bidan dinas luar")
+
+    p = await make_patient()
+    code1, body1 = await make_visit(p["id"], service_ids["USG"], d.isoformat())
+    assert code1 == 409
+    assert body1["code"] == "CLINIC_CLOSED"
+
+    code2, body2 = await make_visit(
+        p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam"
+    )
+    assert code2 == 201, body2
+
+    await slot_bersih(d)
+
+
+# ---------- Validasi jadwal: kuota sesi berbasis durasi ----------
+
+
+async def test_kuota_sesi_penuh_409(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+) -> None:
+    """Sisa waktu sesi 0: layanan berikutnya ditolak 409 QUOTA_EXCEEDED."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    set_kuota(pagi=60, toleransi=0)
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    code1, body1 = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat())
+    assert code1 == 201, body1  # 60 menit, sesi penuh
+
+    code2, body2 = await make_visit(p2["id"], service_ids["BEROBAT"], d.isoformat())
+    assert code2 == 409
+    assert body2["code"] == "QUOTA_EXCEEDED"
+
+    # Nomor antrean yang ditolak tidak terbakar: counter tetap 1
+    async with get_session_factory()() as session:
+        counter = await session.scalar(
+            select(QueueCounter.last_number).where(
+                QueueCounter.visit_date == d, QueueCounter.sesi == "pagi_siang"
+            )
+        )
+        total = await session.scalar(
+            select(func.count()).select_from(Visit).where(Visit.visit_date == d)
+        )
+    assert counter == 1
+    assert total == 1
+
+    await slot_bersih(d)
+
+
+async def test_kuota_toleransi_melebihi_sesi(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+) -> None:
+    """Toleransi X: layanan boleh masuk selama durasinya <= sisa + X."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    set_kuota(pagi=60, toleransi=45)
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    p3 = await make_patient()
+    code1, _ = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat())
+    assert code1 == 201  # 60 menit, sisa 0
+    # 45 menit <= 0 + 45 (toleransi) -> boleh
+    code2, body2 = await make_visit(p2["id"], service_ids["BEROBAT"], d.isoformat())
+    assert code2 == 201, body2
+    # Sisa -45 + 45 = 0 -> 30 menit tidak muat
+    code3, body3 = await make_visit(p3["id"], service_ids["KB"], d.isoformat())
+    assert code3 == 409
+    assert body3["code"] == "QUOTA_EXCEEDED"
+
+    await slot_bersih(d)
+
+
+async def test_kuota_tidak_bisa_ditembus_paralel(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+) -> None:
+    """Dua booking bersamaan untuk sisa 60 menit: hanya satu yang masuk."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    set_kuota(pagi=60, toleransi=0)
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    results = await asyncio.gather(
+        make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat()),  # 60
+        make_visit(p2["id"], service_ids["IMUNISASI"], d.isoformat()),  # 15
+    )
+    codes = sorted(code for code, _ in results)
+    assert codes == [201, 409], results
+    rejected = [body for code, body in results if code == 409][0]
+    assert rejected["code"] == "QUOTA_EXCEEDED"
+
+    # Serialisasi lewat lock queue_counters: tidak ada overbook, nomor tak terbakar
+    async with get_session_factory()() as session:
+        counter = await session.scalar(
+            select(QueueCounter.last_number).where(
+                QueueCounter.visit_date == d, QueueCounter.sesi == "pagi_siang"
+            )
+        )
+    assert counter == 1
+
+    await slot_bersih(d)
