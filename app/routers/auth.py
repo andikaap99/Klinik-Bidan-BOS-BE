@@ -15,7 +15,7 @@ from app.schemas.auth import (
     RegisterResponse,
 )
 from app.schemas.common import (
-    FORBIDDEN,
+    FORBIDDEN_PASSWORD,
     UNAUTHORIZED,
     VALIDATION,
     error_response,
@@ -101,7 +101,7 @@ async def update_me(
     "/me/password",
     response_model=MessageResponse,
     summary="Ganti password sendiri",
-    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN_PASSWORD, 422: VALIDATION},
 )
 async def change_password(
     payload: PasswordChange, user: CurrentUser, session: SessionDep

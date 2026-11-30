@@ -91,3 +91,56 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "VisitDetail",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"
+
+def _contoh(op: dict, code: int) -> list[dict]:
+    """Ambil semua contoh response (example tunggal atau examples bernama)."""
+    media = op["responses"][str(code)]["content"]["application/json"]
+    if "examples" in media:
+        return [v["value"] for v in media["examples"].values()]
+    if "example" in media:
+        return [media["example"]]
+    return []
+
+
+async def test_contoh_403_sama_dengan_pesan_nyata(client, bidan_token) -> None:
+    """Contoh 403 di Swagger harus memakai pesan yang benar-benar dikirim."""
+    # Endpoint khusus pasien dipanggil bidan -> "Role tidak diizinkan ..."
+    res = await client.get("/patients", headers={"Authorization": f"Bearer {bidan_token}"})
+    assert res.status_code == 403
+    spec = (await client.get("/openapi.json")).json()
+    contoh = _contoh(spec["paths"]["/api/v1/patients"]["get"], 403)
+    assert {"code": res.json()["code"], "message": res.json()["message"]} in contoh
+
+    # Password lama salah -> FORBIDDEN dengan pesan berbeda
+    spec_pwd = _contoh(spec["paths"]["/api/v1/me/password"]["post"], 403)
+    assert any(c["message"] == "Password lama tidak sesuai" for c in spec_pwd)
+
+
+async def test_contoh_404_sama_dengan_pesan_nyata(client, pasien_account) -> None:
+    import uuid as uuid_mod
+
+    res = await client.get(
+        f"/patients/{uuid_mod.uuid4()}", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 404
+    spec = (await client.get("/openapi.json")).json()
+    contoh = _contoh(spec["paths"]["/api/v1/patients/{patient_id}"]["get"], 404)
+    assert {"code": res.json()["code"], "message": res.json()["message"]} in contoh
+
+    res_v = await client.post(
+        f"/visits/{uuid_mod.uuid4()}/cancel", headers=pasien_account["headers"]
+    )
+    assert res_v.status_code == 404
+    contoh_v = _contoh(spec["paths"]["/api/v1/visits/{visit_id}/cancel"]["post"], 404)
+    assert {"code": res_v.json()["code"], "message": res_v.json()["message"]} in contoh_v
+
+
+async def test_contoh_401_terdokumentasi(client) -> None:
+    """Tanpa header Authorization: pesannya ada di daftar contoh 401."""
+    res = await client.get("/me")
+    assert res.status_code == 401
+    spec = (await client.get("/openapi.json")).json()
+    contoh = _contoh(spec["paths"]["/api/v1/me"]["get"], 401)
+    assert {"code": res.json()["code"], "message": res.json()["message"]} in contoh
+    # Varian kedaluwarsa tetap terdokumentasi
+    assert any(c["code"] == "TOKEN_EXPIRED" for c in contoh)

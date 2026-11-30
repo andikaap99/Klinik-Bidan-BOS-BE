@@ -10,9 +10,9 @@ from app.db import SessionDep
 from app.models import User
 from app.schemas.common import (
     FORBIDDEN,
-    NOT_FOUND,
     UNAUTHORIZED,
     VALIDATION,
+    VISIT_NOT_FOUND,
     error_examples,
     error_response,
 )
@@ -51,6 +51,26 @@ _CONFLICTS = error_examples(
     },
 )
 
+_BOOKING_NOT_FOUND = error_examples(
+    "Profil pasien atau layanan tidak ada (atau pasien milik akun lain)",
+    {
+        "pasien_tidak_ada": {
+            "summary": "patient_id tidak ada / milik akun lain",
+            "value": {"code": "NOT_FOUND", "message": "Pasien tidak ditemukan"},
+        },
+        "layanan_tidak_ada": {
+            "summary": "service_id tidak ada di master layanan",
+            "value": {"code": "NOT_FOUND", "message": "Layanan tidak ditemukan"},
+        },
+    },
+)
+
+_CANCEL_FORBIDDEN = error_response(
+    "Role tidak bisa membatalkan kunjungan",
+    "FORBIDDEN",
+    "Role ini tidak bisa membatalkan kunjungan",
+)
+
 router = APIRouter(tags=["kunjungan"])
 
 
@@ -62,7 +82,7 @@ router = APIRouter(tags=["kunjungan"])
     responses={
         401: UNAUTHORIZED,
         403: FORBIDDEN,
-        404: NOT_FOUND,
+        404: _BOOKING_NOT_FOUND,
         409: _CONFLICTS,
         422: VALIDATION,
     },
@@ -105,8 +125,8 @@ async def create_visit(
     summary="Batalkan kunjungan",
     responses={
         401: UNAUTHORIZED,
-        403: FORBIDDEN,
-        404: NOT_FOUND,
+        403: _CANCEL_FORBIDDEN,
+        404: VISIT_NOT_FOUND,
         409: error_response(
             "Status kunjungan tidak mengizinkan pembatalan",
             "VISIT_NOT_CANCELLABLE",
