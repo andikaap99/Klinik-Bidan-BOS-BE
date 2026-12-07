@@ -68,6 +68,13 @@ _OPENAPI_TAGS = [
         "description": "Master layanan klinik (read-only, di-seed migrasi).",
     },
     {
+        "name": "rekam medis",
+        "description": (
+            "Rekam medis SOAP per kunjungan (sekali simpan, tanpa edit). "
+            "Bidan mengisi; pasien hanya melihat catatan untuk dirinya."
+        ),
+    },
+    {
         "name": "kunjungan",
         "description": (
             "Registrasi online, nomor antrean, estimasi, dan antrian aktif. "

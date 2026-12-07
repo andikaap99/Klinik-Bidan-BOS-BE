@@ -23,6 +23,7 @@ EXPECTED_PATHS = {
     "/api/v1/visits/{visit_id}/cancel",
     "/api/v1/visits/{visit_id}/status",
     "/api/v1/queue",
+    "/api/v1/visits/{visit_id}/medical_record",
     "/api/v1/estimation",
 }
 
@@ -97,6 +98,7 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "VisitItem",
         "VisitListResponse",
         "QueueResponse",
+        "MedicalRecordOutBidan",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"
 
@@ -133,6 +135,8 @@ KODE_ERROR_TERDAFTAR = {
     "VISIT_NOT_CANCELLABLE",
     "INVALID_STATUS_TRANSITION",
     "CLINIC_CLOSED",
+    "RECORD_EXISTS",
+    "VISIT_NOT_EXAMINABLE",
     "QUOTA_EXCEEDED",
     "DB_UNAVAILABLE",
     "INTERNAL_ERROR",

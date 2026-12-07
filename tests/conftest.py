@@ -237,11 +237,16 @@ def make_patient(client, pasien_account: dict):
 
 from datetime import date  # noqa: E402
 
-from sqlalchemy import delete  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 from app.db import get_session_factory  # noqa: E402
-from app.models import ClinicClosure, QueueCounter, Visit  # noqa: E402
+from app.models import (  # noqa: E402
+    ClinicClosure,
+    MedicalRecord,
+    QueueCounter,
+    Visit,
+)
 
 
 @pytest.fixture
@@ -266,11 +271,18 @@ def set_kuota(monkeypatch):
 
 @pytest.fixture
 async def slot_bersih():
-    """Bersihkan kunjungan/counter/closure pada satu tanggal (isolasi test)."""
+    """Bersihkan kunjungan/counter/closure pada satu tanggal (isolasi test).
+
+    Rekam medis dihapus lebih dulu karena FK `ON DELETE RESTRICT` ke `visits`.
+    """
 
     async def _clean(d: date) -> None:
         async with get_session_factory()() as session:
             async with session.begin():
+                visit_ids = select(Visit.id).where(Visit.visit_date == d)
+                await session.execute(
+                    delete(MedicalRecord).where(MedicalRecord.visit_id.in_(visit_ids))
+                )
                 await session.execute(delete(Visit).where(Visit.visit_date == d))
                 await session.execute(
                     delete(QueueCounter).where(QueueCounter.visit_date == d)
