@@ -331,3 +331,205 @@ async def test_get_kunjungan_tidak_ada_404_dan_bukan_uuid_422(
 
     res3 = await client.get(f"/visits/{uuid.uuid4()}/medical_record")
     assert res3.status_code == 401
+
+
+# ---------- GET /medical_record (riwayat, kontrak 7.1) ----------
+
+
+async def _kunjungan_dengan_record(
+    client, bidan, pasien_account, make_visit, patient_id, service_id, d
+):
+    """Booking -> diperiksa -> isi rekam medis. Kembalikan visit_id."""
+    res = await client.post(
+        "/visits",
+        json={
+            "patient_id": patient_id,
+            "service_id": service_id,
+            "visit_date": d.isoformat(),
+            "sesi": "sore_malam",
+            "keluhan": f"Keluhan {d.isoformat()}",
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 201, res.text
+    visit_id = res.json()["id"]
+    await client.patch(
+        f"/visits/{visit_id}/status", json={"status": "diperiksa"}, headers=bidan
+    )
+    await client.post(
+        f"/visits/{visit_id}/medical_record",
+        json={
+            "subjective": f"S {d.isoformat()}",
+            "patient_note": f"Catatan {d.isoformat()}",
+            "next_control_date": "2026-12-25",
+        },
+        headers=bidan,
+    )
+    return visit_id
+
+
+async def test_history_dikelompokkan_per_pasien_urut_terbaru(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d1 = _today() + timedelta(days=3)
+    d2 = _today() + timedelta(days=4)
+    d3 = _today() + timedelta(days=5)
+    for d in (d1, d2, d3):
+        await slot_bersih(d)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    p1 = await make_patient()
+    p2 = await make_patient()
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p1["id"], service_ids["USG"], d1
+    )
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p1["id"], service_ids["KB"], d3
+    )
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p2["id"], service_ids["IMUNISASI"], d2
+    )
+
+    res = await client.get("/medical_record", headers=pasien_account["headers"])
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body) == {"items", "total", "limit", "offset"}
+    assert body["total"] == 2  # jumlah pasien, bukan jumlah rekam medis
+    assert len(body["items"]) == 2
+
+    grup1 = next(g for g in body["items"] if g["patient"]["id"] == p1["id"])
+    assert set(grup1) == {"patient", "records"}
+    assert set(grup1["patient"]) == {"id", "no_rm", "nama_lengkap"}
+    assert len(grup1["records"]) == 2
+    # Terbaru lebih dulu
+    assert [r["visit_date"] for r in grup1["records"]] == [d3.isoformat(), d1.isoformat()]
+
+    rec = grup1["records"][0]
+    assert set(rec) == {
+        "visit_id", "visit_date", "service", "keluhan", "patient_note", "next_control_date"
+    }
+    assert set(rec["service"]) == {"id", "nama"}
+    assert rec["patient_note"] == f"Catatan {d3.isoformat()}"
+    assert rec["keluhan"] == f"Keluhan {d3.isoformat()}"
+    # Data medis internal tidak ikut di riwayat
+    for terlarang in ("subjective", "objective", "assessment", "plan", "service_details"):
+        assert terlarang not in rec
+
+    for d in (d1, d2, d3):
+        await slot_bersih(d)
+
+
+async def test_history_isolasi_akun_pasien(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=4)
+    await slot_bersih(d)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    p = await make_patient()
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p["id"], service_ids["USG"], d
+    )
+
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (
+        await client.post("/login", json={"username": other, "password": "rahasia123"})
+    ).json()["access_token"]
+
+    res = await client.get("/medical_record", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 200
+    assert res.json()["total"] == 0
+    assert res.json()["items"] == []
+
+    # Filter patient_id milik akun lain -> 404
+    res2 = await client.get(
+        f"/medical_record?patient_id={p['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res2.status_code == 404
+    assert res2.json()["code"] == "NOT_FOUND"
+
+    await slot_bersih(d)
+
+
+async def test_history_bidan_semua_dan_filter(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=4)
+    await slot_bersih(d)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    p1 = await make_patient()
+    p2 = await make_patient()
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p1["id"], service_ids["USG"], d
+    )
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p2["id"], service_ids["KB"], d
+    )
+
+    res = await client.get("/medical_record", headers=bidan)
+    assert res.status_code == 200
+    ids = {g["patient"]["id"] for g in res.json()["items"]}
+    assert {p1["id"], p2["id"]} <= ids
+
+    res2 = await client.get(f"/medical_record?patient_id={p1['id']}", headers=bidan)
+    assert res2.json()["total"] == 1
+    assert res2.json()["items"][0]["patient"]["id"] == p1["id"]
+
+    await slot_bersih(d)
+
+
+async def test_history_filter_tanggal_dan_pagination(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d1 = _today() + timedelta(days=3)
+    d2 = _today() + timedelta(days=5)
+    for d in (d1, d2):
+        await slot_bersih(d)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    p = await make_patient()
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p["id"], service_ids["USG"], d1
+    )
+    await _kunjungan_dengan_record(
+        client, bidan, pasien_account, make_visit, p["id"], service_ids["KB"], d2
+    )
+
+    headers = pasien_account["headers"]
+    res = await client.get(
+        f"/medical_record?date_from={d2.isoformat()}&date_to={d2.isoformat()}", headers=headers
+    )
+    assert len(res.json()["items"][0]["records"]) == 1
+    assert res.json()["items"][0]["records"][0]["visit_date"] == d2.isoformat()
+
+    hal = await client.get("/medical_record?limit=1&offset=0", headers=headers)
+    assert hal.json()["limit"] == 1
+
+    bad = await client.get("/medical_record?limit=101", headers=headers)
+    assert bad.status_code == 422
+
+    for d in (d1, d2):
+        await slot_bersih(d)
+
+
+async def test_history_kunjungan_tanpa_record_tidak_tampil(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=4)
+    await slot_bersih(d)
+    p = await make_patient()
+    # Booking tanpa rekam medis
+    await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+
+    res = await client.get("/medical_record", headers=pasien_account["headers"])
+    assert res.status_code == 200
+    assert res.json()["total"] == 0
+
+    await slot_bersih(d)
+
+
+async def test_history_tanpa_token_401(client) -> None:
+    assert (await client.get("/medical_record")).status_code == 401

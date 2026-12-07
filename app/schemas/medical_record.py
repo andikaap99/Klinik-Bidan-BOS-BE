@@ -106,3 +106,102 @@ class MedicalRecordOutPasien(BaseModel):
     visit_id: uuid.UUID
     patient_note: str | None
     next_control_date: date | None
+
+class HistoryRecordItem(BaseModel):
+    """Satu baris riwayat: rekam medis + info kunjungan (kontrak §7.1)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "visit_id": "9a1b2c3d-0000-0000-0000-000000000009",
+                    "visit_date": "2026-10-20",
+                    "service": {"id": 1, "nama": "Pemeriksaan Ibu Hamil"},
+                    "keluhan": "Mual berlebihan",
+                    "patient_note": "Perbanyak minum dan istirahat",
+                    "next_control_date": "2026-11-20",
+                }
+            ]
+        }
+    )
+
+    visit_id: uuid.UUID
+    visit_date: date
+    service: dict
+    keluhan: str | None
+    patient_note: str | None
+    next_control_date: date | None
+
+
+class HistoryPatientGroup(BaseModel):
+    """Riwayat satu pasien (dikelompokkan per pasien)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "patient": {
+                        "id": "3f2c9a52-0000-0000-0000-000000000002",
+                        "no_rm": "RM-000001",
+                        "nama_lengkap": "Siti Aminah",
+                    },
+                    "records": [
+                        {
+                            "visit_id": "9a1b2c3d-0000-0000-0000-000000000009",
+                            "visit_date": "2026-10-20",
+                            "service": {"id": 1, "nama": "Pemeriksaan Ibu Hamil"},
+                            "keluhan": "Mual berlebihan",
+                            "patient_note": "Perbanyak minum dan istirahat",
+                            "next_control_date": "2026-11-20",
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+
+    patient: dict
+    records: list[HistoryRecordItem]
+
+
+class HistoryResponse(BaseModel):
+    """Response `GET /medical_record` (kontrak §7.1)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "patient": {
+                                "id": "3f2c9a52-0000-0000-0000-000000000002",
+                                "no_rm": "RM-000001",
+                                "nama_lengkap": "Siti Aminah",
+                            },
+                            "records": [
+                                {
+                                    "visit_id": "9a1b2c3d-0000-0000-0000-000000000009",
+                                    "visit_date": "2026-10-20",
+                                    "service": {
+                                        "id": 1,
+                                        "nama": "Pemeriksaan Ibu Hamil",
+                                    },
+                                    "keluhan": "Mual berlebihan",
+                                    "patient_note": "Perbanyak minum dan istirahat",
+                                    "next_control_date": "2026-11-20",
+                                }
+                            ],
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 20,
+                    "offset": 0,
+                }
+            ]
+        }
+    )
+
+    items: list[HistoryPatientGroup]
+    total: int
+    limit: int
+    offset: int

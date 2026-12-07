@@ -1,19 +1,23 @@
 """Router Rekam Medis (kontrak §7)."""
 
 import uuid
+from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.core.security import CurrentUser
 from app.db import SessionDep
 from app.schemas.common import (
     FORBIDDEN,
     NOT_FOUND,
+    PATIENT_NOT_FOUND,
     UNAUTHORIZED,
     VALIDATION,
     error_examples,
 )
 from app.schemas.medical_record import (
+    HistoryResponse,
     MedicalRecordCreate,
     MedicalRecordOutBidan,
     MedicalRecordOutPasien,
@@ -162,3 +166,43 @@ async def get_medical_record(
     if user.role == "bidan":
         return medical_record_service.to_bidan(record)
     return medical_record_service.to_pasien(record)
+
+
+@router.get(
+    "/medical_record",
+    response_model=HistoryResponse,
+    summary="Riwayat kedatangan pasien",
+    responses={
+        401: UNAUTHORIZED,
+        403: FORBIDDEN,
+        404: PATIENT_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def get_history(
+    session: SessionDep,
+    user: CurrentUser,
+    patient_id: Annotated[uuid.UUID | None, Query()] = None,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> HistoryResponse:
+    """Riwayat kedatangan dikelompokkan per pasien (kontrak 7.1).
+
+    - **Pasien**: hanya riwayat profil miliknya; `patient_id` akun lain → 404.
+    - **Bidan**: semua pasien, boleh memfilter `patient_id`.
+    - Hanya kunjungan yang **sudah punya rekam medis** yang tampil.
+    - `records` di dalam tiap pasien diurutkan tanggal terbaru dulu.
+    - `total` menghitung **jumlah pasien** dalam hasil (bukan jumlah rekam medis).
+    """
+    items, total = await medical_record_service.get_history(
+        session,
+        user,
+        patient_id=patient_id,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
+    return HistoryResponse(items=items, total=total, limit=limit, offset=offset)
