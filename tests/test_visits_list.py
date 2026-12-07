@@ -205,3 +205,113 @@ async def test_list_param_tidak_valid_422(client, pasien_account) -> None:
         res = await client.get(f"/visits?{q}", headers=headers)
         assert res.status_code == 422, q
         assert res.json()["code"] == "VALIDATION_ERROR"
+
+
+# ---------- GET /visits/{id} (kontrak 6.3) ----------
+
+
+async def test_detail_owner_200_bentuk_kontrak(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(
+        p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam", keluhan="Nyeri perut"
+    )
+
+    res = await client.get(f"/visits/{booked['id']}", headers=pasien_account["headers"])
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body) == {
+        "id", "patient", "service", "visit_date", "sesi", "queue_number",
+        "status", "keluhan", "registered_at", "started_at", "finished_at",
+    }
+    assert body["id"] == booked["id"]
+    assert body["patient"]["no_rm"] == p["no_rm"]
+    assert body["service"]["id"] == service_ids["USG"]
+    assert set(body["service"]) == {"id", "nama"}
+    assert body["keluhan"] == "Nyeri perut"
+    assert body["status"] == "antre"
+    assert body["registered_at"].endswith("+07:00")
+    assert body["started_at"] is None
+    assert body["finished_at"] is None
+
+    await slot_bersih(d)
+
+
+async def test_detail_bidan_200(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["KB"], d.isoformat(), sesi="sore_malam")
+
+    res = await client.get(
+        f"/visits/{booked['id']}", headers={"Authorization": f"Bearer {bidan_token}"}
+    )
+    assert res.status_code == 200
+    assert res.json()["id"] == booked["id"]
+
+    await slot_bersih(d)
+
+
+async def test_detail_milik_orang_lain_404(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (
+        await client.post("/login", json={"username": other, "password": "rahasia123"})
+    ).json()["access_token"]
+
+    res = await client.get(
+        f"/visits/{booked['id']}", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+    # Pesan sama dengan "tidak ada", tidak membocorkan kepemilikan
+    res2 = await client.get(
+        f"/visits/{uuid.uuid4()}", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert res2.status_code == 404
+    assert res2.json()["message"] == res.json()["message"]
+
+    await slot_bersih(d)
+
+
+async def test_detail_id_bukan_uuid_422_dan_tanpa_token_401(
+    client, pasien_account
+) -> None:
+    res = await client.get("/visits/1", headers=pasien_account["headers"])
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+
+    res2 = await client.get(f"/visits/{uuid.uuid4()}")
+    assert res2.status_code == 401
+
+
+async def test_detail_status_batal_tetap_bisa_dilihat(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Berbeda dari /estimation: detail kunjungan batal tetap 200."""
+    d = _today() + timedelta(days=5)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+    await client.post(f"/visits/{booked['id']}/cancel", headers=pasien_account["headers"])
+
+    res = await client.get(f"/visits/{booked['id']}", headers=pasien_account["headers"])
+    assert res.status_code == 200
+    assert res.json()["status"] == "batal"
+
+    await slot_bersih(d)

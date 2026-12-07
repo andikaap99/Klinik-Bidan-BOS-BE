@@ -245,3 +245,31 @@ async def list_visits(
         offset=offset,
     )
     return VisitListResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get(
+    "/visits/{visit_id}",
+    response_model=VisitDetail,
+    summary="Detail kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        404: VISIT_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def get_visit(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> VisitDetail:
+    """Detail satu kunjungan (kontrak 6.3).
+
+    - Pasien hanya boleh melihat kunjungan milik profilnya sendiri.
+    - Bidan boleh melihat semua kunjungan.
+    - Tidak ada atau milik akun lain: 404 (sengaja sama, agar keberadaan
+      data tidak bisa dicek).
+
+    Bentuk response = Kunjungan detail: data ringkas + `keluhan` dan
+    timestamp (`registered_at`, `started_at`, `finished_at`).
+    """
+    visit = await visit_service.get_visit(session, user, visit_id)
+    patient, service = await visit_service.get_visit_detail_context(session, visit)
+    return VisitDetail(**visit_service.visit_detail(visit, patient, service))

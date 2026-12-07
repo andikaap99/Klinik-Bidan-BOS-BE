@@ -410,3 +410,19 @@ async def list_visits(
         for visit, patient, service in rows
     ]
     return items, int(total or 0)
+
+
+async def get_visit(session: AsyncSession, user: User, visit_id: uuid.UUID) -> Visit:
+    """Detail satu kunjungan (kontrak 6.3).
+
+    Pasien hanya pemilik; bidan boleh semua. Tidak ada / milik akun lain -> 404
+    (sengaja sama agar keberadaan data tidak bisa dicek).
+    """
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise _visit_not_found()
+    if user.role == "pasien":
+        patient = await session.get(Patient, visit.patient_id)
+        if patient is None or patient.user_id != user.id:
+            raise _visit_not_found()
+    return visit

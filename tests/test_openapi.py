@@ -19,6 +19,7 @@ EXPECTED_PATHS = {
     "/api/v1/patients",
     "/api/v1/patients/{patient_id}",
     "/api/v1/visits",
+    "/api/v1/visits/{visit_id}",
     "/api/v1/visits/{visit_id}/cancel",
     "/api/v1/estimation",
 }
