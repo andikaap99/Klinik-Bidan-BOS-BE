@@ -8,7 +8,13 @@ from fastapi import APIRouter, Depends, Query
 from app.core.security import CurrentUser, require_role
 from app.db import SessionDep
 from app.models import User
-from app.schemas.common import FORBIDDEN, NOT_FOUND, UNAUTHORIZED, VALIDATION, error_response
+from app.schemas.common import (
+    FORBIDDEN,
+    PATIENT_NOT_FOUND,
+    UNAUTHORIZED,
+    VALIDATION,
+    error_response,
+)
 from app.schemas.patient import (
     PatientCreate,
     PatientListResponse,
@@ -64,7 +70,7 @@ async def create_patient(
     "/patients/{patient_id}",
     response_model=PatientOut,
     summary="Detail profil pasien",
-    responses={401: UNAUTHORIZED, 404: NOT_FOUND, 422: VALIDATION},
+    responses={401: UNAUTHORIZED, 404: PATIENT_NOT_FOUND, 422: VALIDATION},
 )
 async def get_patient(
     patient_id: uuid.UUID, session: SessionDep, user: CurrentUser
@@ -81,7 +87,7 @@ async def get_patient(
     responses={
         401: UNAUTHORIZED,
         403: FORBIDDEN,
-        404: NOT_FOUND,
+        404: PATIENT_NOT_FOUND,
         422: VALIDATION,
     },
 )

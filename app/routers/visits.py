@@ -1,20 +1,27 @@
-"""Router Registrasi Kunjungan (kontrak 6.1). Get/daftar kunjungan menyusul."""
+"""Router Registrasi Kunjungan (kontrak 6.1 + 6.5). Get/daftar kunjungan menyusul."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.core.security import require_role
+from app.core.security import CurrentUser, require_role
 from app.db import SessionDep
 from app.models import User
 from app.schemas.common import (
     FORBIDDEN,
-    NOT_FOUND,
     UNAUTHORIZED,
     VALIDATION,
+    VISIT_NOT_FOUND,
     error_examples,
+    error_response,
 )
-from app.schemas.visit import VisitCreate, VisitCreated
+from app.schemas.visit import (
+    VisitCreate,
+    VisitCreated,
+    VisitDetail,
+    VisitEstimation,
+)
 from app.services import visit_service
 
 PasienOnly = Annotated[User, Depends(require_role("pasien"))]
@@ -49,6 +56,26 @@ _CONFLICTS = error_examples(
     },
 )
 
+_BOOKING_NOT_FOUND = error_examples(
+    "Profil pasien atau layanan tidak ada (atau pasien milik akun lain)",
+    {
+        "pasien_tidak_ada": {
+            "summary": "patient_id tidak ada / milik akun lain",
+            "value": {"code": "NOT_FOUND", "message": "Pasien tidak ditemukan"},
+        },
+        "layanan_tidak_ada": {
+            "summary": "service_id tidak ada di master layanan",
+            "value": {"code": "NOT_FOUND", "message": "Layanan tidak ditemukan"},
+        },
+    },
+)
+
+_CANCEL_FORBIDDEN = error_response(
+    "Role tidak bisa membatalkan kunjungan",
+    "FORBIDDEN",
+    "Role ini tidak bisa membatalkan kunjungan",
+)
+
 router = APIRouter(tags=["kunjungan"])
 
 
@@ -60,7 +87,7 @@ router = APIRouter(tags=["kunjungan"])
     responses={
         401: UNAUTHORIZED,
         403: FORBIDDEN,
-        404: NOT_FOUND,
+        404: _BOOKING_NOT_FOUND,
         409: _CONFLICTS,
         422: VALIDATION,
     },
@@ -81,7 +108,7 @@ async def create_visit(
     - Kuota sesi berbasis durasi: sisa = panjang sesi − durasi kunjungan
       aktif. Ditolak 409 `QUOTA_EXCEEDED` bila durasi layanan melebihi
       sisa + toleransi. Sesi pagi 09:00–12:00 (180 menit), sore
-      16:00–21:00 (300 menit).
+      17:00–21:00 (240 menit).
     - Nomor antrean dari `next_queue_number(tanggal, sesi)`, diambil dalam
       transaksi yang sama dengan INSERT; nomor yang ditolak tidak terbakar.
     """
@@ -95,3 +122,76 @@ async def create_visit(
         queue_number=visit.queue_number,
         status=visit.status,
     )
+
+
+@router.post(
+    "/visits/{visit_id}/cancel",
+    response_model=VisitDetail,
+    summary="Batalkan kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        403: _CANCEL_FORBIDDEN,
+        404: VISIT_NOT_FOUND,
+        409: error_response(
+            "Status kunjungan tidak mengizinkan pembatalan",
+            "VISIT_NOT_CANCELLABLE",
+            "Kunjungan ini tidak bisa dibatalkan pada status sekarang",
+        ),
+        422: VALIDATION,
+    },
+)
+async def cancel_visit(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> VisitDetail:
+    """Batalkan kunjungan (kontrak 6.5).
+
+    - Pasien pemilik hanya boleh saat `antre`; kunjungan milik akun lain 404.
+    - Bidan boleh saat `antre` atau `diperiksa`.
+    - Status `selesai`/`batal` ditolak 409 `VISIT_NOT_CANCELLABLE`.
+    - Nomor antrean tidak dipakai ulang (antrean bisa melompat) dan kuota
+      sesi otomatis terbebas.
+    """
+    visit = await visit_service.cancel_visit(session, user, visit_id)
+    patient, service = await visit_service.get_visit_detail_context(session, visit)
+    return VisitDetail(**visit_service.visit_detail(visit, patient, service))
+
+_ESTIMATION_NOT_FOUND = error_examples(
+    "Kunjungan tidak ada, milik akun lain, atau sudah selesai/batal",
+    {
+        "tidak_ada": {
+            "summary": "Tidak ada atau milik akun lain",
+            "value": {"code": "NOT_FOUND", "message": "Kunjungan tidak ditemukan"},
+        },
+        "sudah_selesai": {
+            "summary": "Status sudah selesai atau batal (bukan lagi antre/diperiksa)",
+            "value": {"code": "NOT_FOUND", "message": "Kunjungan tidak ditemukan"},
+        },
+    },
+)
+
+
+@router.get(
+    "/estimation",
+    response_model=VisitEstimation,
+    summary="Estimasi waktu tunggu kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        404: _ESTIMATION_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def get_estimation(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> VisitEstimation:
+    """Estimasi antrean untuk satu kunjungan (kontrak 6.4).
+
+    - `antrean_di_depan` = jumlah kunjungan `antre`/`diperiksa` dengan nomor
+      lebih kecil pada tanggal + sesi yang sama.
+    - `estimasi_menit` = jumlah durasi layanan mereka. Pasien yang sedang
+      `diperiksa` dihitung **penuh** durasinya, jadi estimasi cenderung
+      sedikit lebih panjang (sesuai kontrak).
+    - `perkiraan_dipanggil` = sekarang + `estimasi_menit`.
+    - Kunjungan yang sudah `selesai`/`batal`, atau milik akun lain: 404.
+    """
+    data = await visit_service.get_estimation(session, user, visit_id)
+    return VisitEstimation(**data)

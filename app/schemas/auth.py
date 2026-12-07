@@ -16,6 +16,19 @@ _PWD_MIN = 8
 
 
 class RegisterRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "nama_lengkap": "Siti Aminah",
+                    "nomor_wa": "081234567890",
+                    "username": "siti95",
+                    "password": "rahasia123",
+                }
+            ]
+        }
+    )
+
     nama_lengkap: str = Field(min_length=1, max_length=100)
     nomor_wa: str | None = Field(default=None, pattern=_WA_PATTERN)
     username: str = Field(min_length=3, max_length=50)
@@ -45,6 +58,12 @@ class RegisterResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"username": "siti95", "password": "rahasia123"}]
+        }
+    )
+
     username: str
     password: str
 
@@ -103,14 +122,34 @@ class LoginResponse(BaseModel):
 class MeUpdate(BaseModel):
     """PATCH /me — hanya nama_lengkap dan nomor_wa yang boleh berubah."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"nama_lengkap": "Siti Aminah", "nomor_wa": "081234567890"}]
+        }
+    )
+
     nama_lengkap: str | None = Field(default=None, min_length=1, max_length=100)
     nomor_wa: str | None = Field(default=None, pattern=_WA_PATTERN)
 
 
 class PasswordChange(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"password_lama": "rahasia123", "password_baru": "rahasia456"}
+            ]
+        }
+    )
+
     password_lama: str
     password_baru: str = Field(min_length=_PWD_MIN, max_length=200)
 
 
 class MessageResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"message": "Password berhasil diubah"}]
+        }
+    )
+
     message: str

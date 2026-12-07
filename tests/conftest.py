@@ -1,13 +1,129 @@
-"""Shared fixtures untuk test API (httpx + ASGI transport, tanpa server hidup)."""
+"""Shared fixtures untuk test API (httpx + ASGI transport, tanpa server hidup).
 
+Isolasi database
+----------------
+Test **tidak boleh** menyentuh DB dev. Sebelum `app.main` di-import, konfigurasi
+diarahkan ke DB khusus test:
+
+- `TEST_DATABASE_URL` bila diisi di `.env` / environment.
+- Kalau tidak, diturunkan dari `DATABASE_URL` dengan menambah akhiran `_test`
+  (mis. `dss_klinik` -> `dss_klinik_test`).
+
+DB test dibuat otomatis bila belum ada, lalu dimigrasi `alembic upgrade head`.
+Guard terakhir: nama DB **wajib** berakhiran `_test`, kalau tidak test berhenti
+sebelum menyentuh apa pun.
+
+Prasyarat: container database hidup (`docker compose up -d db`).
+"""
+
+import os
+import subprocess
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
 
-from app.db import dispose_engine
-from app.main import app
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _test_database_url() -> str:
+    """URL DB test: dari TEST_DATABASE_URL, atau turunan DATABASE_URL + `_test`."""
+    explicit = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if explicit:
+        return explicit
+
+    base = os.environ.get("DATABASE_URL", "").strip()
+    if not base:
+        # Baca .env sederhana agar tidak bergantung pada pydantic-settings di sini
+        for line in (ROOT / ".env").read_text().splitlines():
+            if line.startswith("DATABASE_URL="):
+                base = line.split("=", 1)[1].strip()
+                break
+    if not base:
+        raise RuntimeError(
+            "DATABASE_URL tidak ditemukan; set TEST_DATABASE_URL atau DATABASE_URL di .env"
+        )
+
+    parts = urlsplit(base)
+    nama = parts.path.lstrip("/")
+    if nama.endswith("_test"):
+        return base
+    return urlunsplit(parts._replace(path=f"/{nama}_test"))
+
+
+TEST_DATABASE_URL = _test_database_url()
+TEST_DB_NAME = urlsplit(TEST_DATABASE_URL).path.lstrip("/")
+
+# Guard: jangan pernah menjalankan test terhadap DB non-test.
+if not TEST_DB_NAME.endswith("_test"):
+    raise RuntimeError(
+        f"DB test harus berakhiran '_test', dapat '{TEST_DB_NAME}'. "
+        "Periksa TEST_DATABASE_URL / DATABASE_URL."
+    )
+
+# Arahkan aplikasi ke DB test SEBELUM app.main (dan settings) di-import.
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+
+from app.db import dispose_engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+def _sync_url(url: str) -> str:
+    """URL untuk psycopg/Alembic (sync driver)."""
+    return url.replace("postgresql+asyncpg://", "postgresql://")
+
+
+def _ensure_database() -> None:
+    """Buat DB test bila belum ada (konek ke DB maintenance `postgres`)."""
+    import psycopg
+
+    parts = urlsplit(_sync_url(TEST_DATABASE_URL))
+    admin = urlunsplit(parts._replace(path="/postgres"))
+    with psycopg.connect(admin, autocommit=True) as conn:
+        ada = conn.execute(
+            "SELECT 1 FROM pg_database WHERE datname = %s", (TEST_DB_NAME,)
+        ).fetchone()
+        if not ada:
+            conn.execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
+
+
+def _migrate() -> None:
+    """Terapkan seluruh migrasi (sekaligus seed layanan) ke DB test."""
+    subprocess.run(
+        ["uv", "run", "alembic", "upgrade", "head"],
+        cwd=ROOT,
+        env={**os.environ, "DATABASE_URL": TEST_DATABASE_URL},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _reset_data() -> None:
+    """Kosongkan data transaksi agar tiap sesi test reproducible."""
+    import psycopg
+
+    with psycopg.connect(_sync_url(TEST_DATABASE_URL), autocommit=True) as conn:
+        conn.execute(
+            "TRUNCATE visits, queue_counters, patients, medical_records, "
+            "forecasts, clinic_closures RESTART IDENTITY CASCADE"
+        )
+        conn.execute(
+            "DELETE FROM users WHERE username <> %s",
+            (os.environ.get("SEED_BIDAN_USERNAME", "bidan1"),),
+        )
+        conn.execute("ALTER SEQUENCE patient_rm_seq RESTART WITH 1")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def database_test_siap() -> None:
+    """Sekali per sesi: pastikan DB test ada, termigrasi, dan bersih."""
+    _ensure_database()
+    _migrate()
+    _reset_data()
 
 
 @pytest.fixture(autouse=True)

@@ -35,10 +35,10 @@ class Settings(BaseSettings):
     cors_origins: str | list[str] = []
 
     # ---------- Jam praktik & kuota sesi (Jira 2.4.2) ----------
-    # Panjang sesi dalam menit. Sesi pagi 09:00-12:00, sore 16:00-21:00.
+    # Panjang sesi dalam menit. Sesi pagi 09:00-12:00, sore 17:00-21:00.
     # Nilai <= 0 menonaktifkan validasi kuota (bila klinik belum menetapkan).
     session_pagi_siang_minutes: int = 180
-    session_sore_malam_minutes: int = 300
+    session_sore_malam_minutes: int = 240
     # Toleransi menit di luar panjang sesi (keputusan: nilai X menyusul klinik)
     session_overflow_tolerance_minutes: int = 15
 
