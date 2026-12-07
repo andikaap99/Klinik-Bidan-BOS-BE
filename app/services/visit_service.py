@@ -327,3 +327,86 @@ async def get_estimation(
         "estimasi_menit": estimasi_menit,
         "perkiraan_dipanggil": dipanggil,
     }
+
+
+async def list_visits(
+    session: AsyncSession,
+    user: User,
+    *,
+    patient_id: uuid.UUID | None = None,
+    status: str | None = None,
+    visit_date: date | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Daftar kunjungan (kontrak 6.2).
+
+    - Pasien hanya melihat kunjungan dari profil miliknya. `patient_id` yang
+      bukan miliknya -> 404 (kontrak §1: data milik orang lain = 404).
+    - Bidan melihat semua kunjungan.
+
+    Mengembalikan (items, total); item sudah berbentuk Kunjungan ringkas.
+    """
+    stmt = (
+        select(Visit, Patient, Service)
+        .join(Patient, Patient.id == Visit.patient_id)
+        .join(Service, Service.id == Visit.service_id)
+    )
+
+    if user.role == "pasien":
+        if patient_id is not None:
+            # Validasi kepemilikan lebih dulu agar 404, bukan list kosong
+            owned = await session.scalar(
+                select(Patient.id).where(
+                    Patient.id == patient_id, Patient.user_id == user.id
+                )
+            )
+            if owned is None:
+                raise ApiError(
+                    code="NOT_FOUND", message="Pasien tidak ditemukan", status_code=404
+                )
+            stmt = stmt.where(Visit.patient_id == patient_id)
+        else:
+            stmt = stmt.where(Patient.user_id == user.id)
+    elif patient_id is not None:
+        stmt = stmt.where(Visit.patient_id == patient_id)
+
+    if status is not None:
+        stmt = stmt.where(Visit.status == status)
+    if visit_date is not None:
+        stmt = stmt.where(Visit.visit_date == visit_date)
+    if date_from is not None:
+        stmt = stmt.where(Visit.visit_date >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(Visit.visit_date <= date_to)
+
+    total = await session.scalar(
+        select(func.count()).select_from(stmt.order_by(None).subquery())
+    )
+    rows = (
+        await session.execute(
+            stmt.order_by(Visit.visit_date.desc(), Visit.sesi, Visit.queue_number)
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+
+    items = [
+        {
+            "id": visit.id,
+            "patient": {
+                "id": patient.id,
+                "no_rm": patient.no_rm,
+                "nama_lengkap": patient.nama_lengkap,
+            },
+            "service": {"id": service.id, "nama": service.nama},
+            "visit_date": visit.visit_date,
+            "sesi": visit.sesi,
+            "queue_number": visit.queue_number,
+            "status": visit.status,
+        }
+        for visit, patient, service in rows
+    ]
+    return items, int(total or 0)

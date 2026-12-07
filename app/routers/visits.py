@@ -1,15 +1,17 @@
 """Router Registrasi Kunjungan (kontrak 6.1 + 6.5). Get/daftar kunjungan menyusul."""
 
 import uuid
-from typing import Annotated
+from datetime import date
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.core.security import CurrentUser, require_role
 from app.db import SessionDep
 from app.models import User
 from app.schemas.common import (
     FORBIDDEN,
+    PATIENT_NOT_FOUND,
     UNAUTHORIZED,
     VALIDATION,
     VISIT_NOT_FOUND,
@@ -21,6 +23,7 @@ from app.schemas.visit import (
     VisitCreated,
     VisitDetail,
     VisitEstimation,
+    VisitListResponse,
 )
 from app.services import visit_service
 
@@ -195,3 +198,50 @@ async def get_estimation(
     """
     data = await visit_service.get_estimation(session, user, visit_id)
     return VisitEstimation(**data)
+
+
+@router.get(
+    "/visits",
+    response_model=VisitListResponse,
+    summary="Daftar kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        403: FORBIDDEN,
+        404: PATIENT_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def list_visits(
+    session: SessionDep,
+    user: CurrentUser,
+    patient_id: Annotated[uuid.UUID | None, Query()] = None,
+    status: Annotated[
+        Literal["antre", "diperiksa", "selesai", "batal"] | None, Query()
+    ] = None,
+    visit_date: Annotated[date | None, Query()] = None,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> VisitListResponse:
+    """Daftar kunjungan (kontrak 6.2).
+
+    - **Pasien**: hanya kunjungan dari profil miliknya. Bila `patient_id`
+      diisi dengan profil akun lain, response 404 (bukan list kosong).
+    - **Bidan**: semua kunjungan.
+    - Filter opsional: `status`, `visit_date` (tanggal persis),
+      `date_from`/`date_to` (rentang), plus pagination `limit`/`offset`.
+    - Urut: tanggal terbaru dulu, lalu sesi, lalu nomor antrean.
+    """
+    items, total = await visit_service.list_visits(
+        session,
+        user,
+        patient_id=patient_id,
+        status=status,
+        visit_date=visit_date,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
+    return VisitListResponse(items=items, total=total, limit=limit, offset=offset)
