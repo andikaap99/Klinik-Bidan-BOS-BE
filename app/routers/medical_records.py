@@ -13,7 +13,11 @@ from app.schemas.common import (
     VALIDATION,
     error_examples,
 )
-from app.schemas.medical_record import MedicalRecordCreate, MedicalRecordOutBidan
+from app.schemas.medical_record import (
+    MedicalRecordCreate,
+    MedicalRecordOutBidan,
+    MedicalRecordOutPasien,
+)
 from app.services import medical_record_service
 
 _CONFLICTS = error_examples(
@@ -74,3 +78,87 @@ async def create_medical_record(
         session, user, visit_id, payload
     )
     return medical_record_service.to_bidan(record)
+
+@router.get(
+    "/visits/{visit_id}/medical_record",
+    response_model=MedicalRecordOutBidan | MedicalRecordOutPasien,
+    summary="Detail rekam medis kunjungan",
+    responses={
+        200: {
+            "description": (
+                "Bidan: tampilan penuh. Pasien pemilik: hanya `visit_id`, "
+                "`patient_note`, `next_control_date`."
+            ),
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "bidan": {
+                            "summary": "Response untuk bidan (penuh)",
+                            "value": {
+                                "visit_id": "9a1b2c3d-0000-0000-0000-000000000009",
+                                "subjective": "Mual sejak 3 hari",
+                                "objective": {
+                                    "tekanan_darah": "110/70",
+                                    "berat_badan": 58,
+                                    "djj": 140,
+                                },
+                                "assessment": "Hamil 12 minggu, emesis gravidarum",
+                                "plan": "Edukasi nutrisi, vitamin B6",
+                                "service_details": {
+                                    "hpht": "2026-08-01",
+                                    "usia_kehamilan_minggu": 12,
+                                },
+                                "patient_note": "Perbanyak minum dan istirahat",
+                                "next_control_date": "2026-11-20",
+                                "examined_by": "3f2c9a52-0000-0000-0000-000000000001",
+                                "created_at": "2026-10-20T10:30:00+07:00",
+                            },
+                        },
+                        "pasien": {
+                            "summary": "Response untuk pasien pemilik (terbatas)",
+                            "value": {
+                                "visit_id": "9a1b2c3d-0000-0000-0000-000000000009",
+                                "patient_note": "Perbanyak minum dan istirahat",
+                                "next_control_date": "2026-11-20",
+                            },
+                        },
+                    }
+                }
+            },
+        },
+        401: UNAUTHORIZED,
+        404: error_examples(
+            "Kunjungan tidak ada, milik akun lain, atau rekam medis belum dibuat",
+            {
+                "tidak_ada": {
+                    "summary": "Kunjungan tidak ada / milik akun lain",
+                    "value": {"code": "NOT_FOUND", "message": "Kunjungan tidak ditemukan"},
+                },
+                "belum_dibuat": {
+                    "summary": "Rekam medis belum dibuat",
+                    "value": {
+                        "code": "NOT_FOUND",
+                        "message": "Rekam medis tidak ditemukan",
+                    },
+                },
+            },
+        ),
+        422: VALIDATION,
+    },
+)
+async def get_medical_record(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+):
+    """Detail rekam medis satu kunjungan (kontrak 7.2).
+
+    - **Bidan** menerima seluruh isi SOAP.
+    - **Pasien pemilik** hanya menerima `patient_note` dan `next_control_date`
+      (catatan bidan untuk dirinya) — data medis internal tidak dibuka.
+    - Rekam medis belum dibuat → 404 `NOT_FOUND`.
+    """
+    record, _visit, _patient = await medical_record_service.get_record(
+        session, user, visit_id
+    )
+    if user.role == "bidan":
+        return medical_record_service.to_bidan(record)
+    return medical_record_service.to_pasien(record)

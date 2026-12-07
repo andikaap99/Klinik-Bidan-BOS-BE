@@ -99,6 +99,7 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "VisitListResponse",
         "QueueResponse",
         "MedicalRecordOutBidan",
+        "MedicalRecordOutPasien",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"
 

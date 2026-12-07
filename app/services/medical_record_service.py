@@ -111,3 +111,33 @@ async def create_record(
         ) from exc
     await session.refresh(record)
     return record, visit, patient
+
+async def get_record(
+    session: AsyncSession, user: User, visit_id: uuid.UUID
+) -> tuple[MedicalRecord, Visit, Patient]:
+    """Detail rekam medis satu kunjungan (kontrak 7.2).
+
+    - **Bidan**: tampilan penuh.
+    - **Pasien pemilik**: hanya `visit_id`, `patient_note`, `next_control_date`.
+    - Pasien lain / kunjungan tidak ada / rekam medis belum dibuat: 404.
+    """
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise ApiError(code="NOT_FOUND", message="Kunjungan tidak ditemukan", status_code=404)
+
+    patient = await session.get(Patient, visit.patient_id)
+    if patient is None:
+        raise ApiError(code="NOT_FOUND", message="Kunjungan tidak ditemukan", status_code=404)
+
+    if user.role == "pasien" and patient.user_id != user.id:
+        # Samakan dengan "tidak ada" agar kepemilikan tidak bisa ditebak
+        raise ApiError(
+            code="NOT_FOUND", message="Kunjungan tidak ditemukan", status_code=404
+        )
+
+    record = await session.scalar(
+        select(MedicalRecord).where(MedicalRecord.visit_id == visit_id)
+    )
+    if record is None:
+        raise _record_not_found()
+    return record, visit, patient

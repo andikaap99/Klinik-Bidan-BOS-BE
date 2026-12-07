@@ -206,3 +206,128 @@ async def test_create_tanpa_token_401(client) -> None:
         f"/visits/{uuid.uuid4()}/medical_record", json={"subjective": "x"}
     )
     assert res.status_code == 401
+
+
+# ---------- GET /visits/{id}/medical_record (kontrak 7.2) ----------
+
+
+async def _buat_record(client, bidan, visit_id, payload=None):
+    payload = payload or {
+        "subjective": "Mual sejak 3 hari",
+        "objective": {"tekanan_darah": "110/70"},
+        "assessment": "Hamil 12 minggu",
+        "plan": "Edukasi nutrisi",
+        "service_details": {"hpht": "2026-08-01"},
+        "patient_note": "Perbanyak minum dan istirahat",
+        "next_control_date": "2026-11-20",
+    }
+    res = await client.post(
+        f"/visits/{visit_id}/medical_record", json=payload, headers=bidan
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+async def test_get_bidan_tampilan_penuh(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    dibuat = await _buat_record(client, bidan, booked["id"])
+
+    res = await client.get(f"/visits/{booked['id']}/medical_record", headers=bidan)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body) == {
+        "visit_id", "subjective", "objective", "assessment", "plan",
+        "service_details", "patient_note", "next_control_date",
+        "examined_by", "created_at",
+    }
+    assert body == dibuat
+
+    await slot_bersih(d)
+
+
+async def test_get_pasien_pemilik_hanya_tiga_field(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Pasien hanya melihat visit_id, patient_note, next_control_date."""
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    await _buat_record(client, bidan, booked["id"])
+
+    res = await client.get(
+        f"/visits/{booked['id']}/medical_record", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body) == {"visit_id", "patient_note", "next_control_date"}
+    assert body["patient_note"] == "Perbanyak minum dan istirahat"
+    assert body["next_control_date"] == "2026-11-20"
+    # Data medis internal tidak boleh bocor
+    for terlarang in ("subjective", "objective", "assessment", "plan", "service_details"):
+        assert terlarang not in body
+
+    await slot_bersih(d)
+
+
+async def test_get_pasien_lain_404(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    await _buat_record(client, bidan, booked["id"])
+
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (
+        await client.post("/login", json={"username": other, "password": "rahasia123"})
+    ).json()["access_token"]
+
+    res = await client.get(
+        f"/visits/{booked['id']}/medical_record",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+
+    await slot_bersih(d)
+
+
+async def test_get_belum_dibuat_404(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    res = await client.get(f"/visits/{booked['id']}/medical_record", headers=bidan)
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+    assert res.json()["message"] == "Rekam medis tidak ditemukan"
+
+    res_pasien = await client.get(
+        f"/visits/{booked['id']}/medical_record", headers=pasien_account["headers"]
+    )
+    assert res_pasien.status_code == 404
+
+    await slot_bersih(d)
+
+
+async def test_get_kunjungan_tidak_ada_404_dan_bukan_uuid_422(
+    client, bidan_token
+) -> None:
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    res = await client.get(f"/visits/{uuid.uuid4()}/medical_record", headers=bidan)
+    assert res.status_code == 404
+
+    res2 = await client.get("/visits/1/medical_record", headers=bidan)
+    assert res2.status_code == 422
+
+    res3 = await client.get(f"/visits/{uuid.uuid4()}/medical_record")
+    assert res3.status_code == 401
