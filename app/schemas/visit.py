@@ -229,3 +229,13 @@ class VisitListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class VisitStatusUpdate(BaseModel):
+    """PATCH /visits/{id}/status — hanya dua target yang sah (kontrak §6.6)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"status": "diperiksa"}]}
+    )
+
+    status: Literal["diperiksa", "selesai"]

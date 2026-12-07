@@ -315,3 +315,167 @@ async def test_detail_status_batal_tetap_bisa_dilihat(
     assert res.json()["status"] == "batal"
 
     await slot_bersih(d)
+
+
+# ---------- PATCH /visits/{id}/status (kontrak 6.6) ----------
+
+
+async def _book(client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, days=5):
+    d = _today() + timedelta(days=days)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+    return d, p, booked
+
+
+async def test_status_antre_ke_diperiksa_isi_started_at(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked = await _book(
+        client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+    )
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    res = await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "diperiksa"}, headers=bidan
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "diperiksa"
+    assert body["started_at"] is not None
+    assert body["started_at"].endswith("+07:00")
+    assert body["finished_at"] is None
+    assert set(body) == {
+        "id", "patient", "service", "visit_date", "sesi", "queue_number",
+        "status", "keluhan", "registered_at", "started_at", "finished_at",
+    }
+
+    await slot_bersih(d)
+
+
+async def test_status_diperiksa_ke_selesai_isi_finished_at(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked = await _book(
+        client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+    )
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "diperiksa"}, headers=bidan
+    )
+    res = await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "selesai"}, headers=bidan
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "selesai"
+    assert body["started_at"] is not None
+    assert body["finished_at"] is not None
+    # finished_at tidak lebih awal dari started_at
+    from datetime import datetime as dt
+
+    assert dt.fromisoformat(body["finished_at"]) >= dt.fromisoformat(body["started_at"])
+
+    await slot_bersih(d)
+
+
+async def test_status_lompat_dan_mundur_409(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked = await _book(
+        client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+    )
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    # antre -> selesai (lompat) ditolak
+    res = await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "selesai"}, headers=bidan
+    )
+    assert res.status_code == 409
+    assert res.json()["code"] == "INVALID_STATUS_TRANSITION"
+
+    # antre -> diperiksa (dua kali): yang kedua ditolak
+    assert (
+        await client.patch(
+            f"/visits/{booked['id']}/status", json={"status": "diperiksa"}, headers=bidan
+        )
+    ).status_code == 200
+    res2 = await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "diperiksa"}, headers=bidan
+    )
+    assert res2.status_code == 409
+    assert res2.json()["code"] == "INVALID_STATUS_TRANSITION"
+
+    # selesai -> diperiksa (mundur) ditolak
+    assert (
+        await client.patch(
+            f"/visits/{booked['id']}/status", json={"status": "selesai"}, headers=bidan
+        )
+    ).status_code == 200
+    res3 = await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "diperiksa"}, headers=bidan
+    )
+    assert res3.status_code == 409
+
+    await slot_bersih(d)
+
+
+async def test_status_kunjungan_batal_409(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked = await _book(
+        client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+    )
+    await client.post(f"/visits/{booked['id']}/cancel", headers=pasien_account["headers"])
+
+    res = await client.patch(
+        f"/visits/{booked['id']}/status",
+        json={"status": "diperiksa"},
+        headers={"Authorization": f"Bearer {bidan_token}"},
+    )
+    assert res.status_code == 409
+    assert res.json()["code"] == "INVALID_STATUS_TRANSITION"
+
+    await slot_bersih(d)
+
+
+async def test_status_pasien_403_dan_target_invalid_422(
+    client, bidan_token, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked = await _book(
+        client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+    )
+    headers = pasien_account["headers"]
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    # Pasien tidak boleh mengubah status
+    res = await client.patch(
+        f"/visits/{booked['id']}/status", json={"status": "diperiksa"}, headers=headers
+    )
+    assert res.status_code == 403
+    assert res.json()["code"] == "FORBIDDEN"
+
+    # Target di luar enum / status batal tidak boleh lewat sini
+    for target in ("antre", "batal", "ngawur"):
+        bad = await client.patch(
+            f"/visits/{booked['id']}/status", json={"status": target}, headers=bidan
+        )
+        assert bad.status_code == 422, target
+        assert bad.json()["code"] == "VALIDATION_ERROR"
+
+    await slot_bersih(d)
+
+
+async def test_status_id_tidak_ada_404_dan_bukan_uuid_422(
+    client, bidan_token
+) -> None:
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    res = await client.patch(
+        f"/visits/{uuid.uuid4()}/status", json={"status": "diperiksa"}, headers=bidan
+    )
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+
+    res2 = await client.patch("/visits/1/status", json={"status": "diperiksa"}, headers=bidan)
+    assert res2.status_code == 422

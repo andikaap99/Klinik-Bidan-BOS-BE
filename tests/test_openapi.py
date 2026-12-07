@@ -21,6 +21,7 @@ EXPECTED_PATHS = {
     "/api/v1/visits",
     "/api/v1/visits/{visit_id}",
     "/api/v1/visits/{visit_id}/cancel",
+    "/api/v1/visits/{visit_id}/status",
     "/api/v1/estimation",
 }
 
@@ -128,6 +129,7 @@ KODE_ERROR_TERDAFTAR = {
     "PATIENT_EXISTS",
     "VISIT_DUPLICATE",
     "VISIT_NOT_CANCELLABLE",
+    "INVALID_STATUS_TRANSITION",
     "CLINIC_CLOSED",
     "QUOTA_EXCEEDED",
     "DB_UNAVAILABLE",

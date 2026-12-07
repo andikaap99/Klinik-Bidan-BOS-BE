@@ -426,3 +426,69 @@ async def get_visit(session: AsyncSession, user: User, visit_id: uuid.UUID) -> V
         if patient is None or patient.user_id != user.id:
             raise _visit_not_found()
     return visit
+
+
+# Alur status yang diizinkan (kontrak 6.6): hanya maju satu langkah.
+_STATUS_TRANSITION = {
+    "antre": "diperiksa",
+    "diperiksa": "selesai",
+}
+
+
+def _invalid_transition(current: str, target: str) -> ApiError:
+    return ApiError(
+        code="INVALID_STATUS_TRANSITION",
+        message=(
+            f"Status tidak bisa diubah dari '{current}' ke '{target}'. "
+            "Alur: antre -> diperiksa -> selesai"
+        ),
+        status_code=409,
+    )
+
+
+async def update_status(
+    session: AsyncSession, user: User, visit_id: uuid.UUID, target: str
+) -> Visit:
+    """Ubah status kunjungan (kontrak 6.6). Bidan saja.
+
+    Alur ketat `antre -> diperiksa -> selesai`. `diperiksa` mengisi
+    `started_at`, `selesai` mengisi `finished_at`. Selain alur itu 409
+    `INVALID_STATUS_TRANSITION`. Pembatalan lewat endpoint `/cancel`.
+
+    UPDATE bersyarat (`WHERE status = <harus>`) agar dua request bersamaan
+    tidak sama-sama berhasil (mis. dua kali `diperiksa`).
+    """
+    if user.role != "bidan":
+        raise ApiError(
+            code="FORBIDDEN",
+            message="Hanya bidan yang bisa mengubah status kunjungan",
+            status_code=403,
+        )
+
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise _visit_not_found()
+
+    if _STATUS_TRANSITION.get(visit.status) != target:
+        raise _invalid_transition(visit.status, target)
+
+    values: dict = {"status": target, "updated_at": func.now()}
+    if target == "diperiksa":
+        values["started_at"] = func.now()
+    else:  # selesai
+        values["finished_at"] = func.now()
+
+    result = await session.execute(
+        update(Visit)
+        .where(Visit.id == visit_id, Visit.status == visit.status)
+        .values(**values)
+    )
+    if result.rowcount == 0:
+        # Status berubah di antara SELECT dan UPDATE (request lain menang)
+        await session.rollback()
+        await session.refresh(visit)
+        raise _invalid_transition(visit.status, target)
+
+    await session.commit()
+    await session.refresh(visit)
+    return visit
