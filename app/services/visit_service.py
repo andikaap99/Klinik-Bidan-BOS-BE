@@ -62,7 +62,7 @@ def _is_visit_duplicate(exc: IntegrityError) -> bool:
 
 
 def _session_minutes(sesi: str) -> int:
-    """Panjang sesi (menit) dari konfigurasi; pagi 180, sore 300."""
+    """Panjang sesi (menit) dari konfigurasi; pagi 180, sore 240."""
     settings = get_settings()
     if sesi == "pagi_siang":
         return settings.session_pagi_siang_minutes

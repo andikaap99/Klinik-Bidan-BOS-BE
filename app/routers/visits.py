@@ -103,7 +103,7 @@ async def create_visit(
     - Kuota sesi berbasis durasi: sisa = panjang sesi − durasi kunjungan
       aktif. Ditolak 409 `QUOTA_EXCEEDED` bila durasi layanan melebihi
       sisa + toleransi. Sesi pagi 09:00–12:00 (180 menit), sore
-      16:00–21:00 (300 menit).
+      17:00–21:00 (240 menit).
     - Nomor antrean dari `next_queue_number(tanggal, sesi)`, diambil dalam
       transaksi yang sama dengan INSERT; nomor yang ditolak tidak terbakar.
     """

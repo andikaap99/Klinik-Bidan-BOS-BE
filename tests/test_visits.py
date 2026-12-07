@@ -732,3 +732,23 @@ async def test_timestamp_response_pakai_zona_jakarta(
     assert parsed.utcoffset().total_seconds() == 7 * 3600
 
     await slot_bersih(d)
+
+
+async def test_panjang_sesi_sesuai_jam_praktik() -> None:
+    """Kunci jam praktik: pagi 09:00-12:00 (180), sore 17:00-21:00 (240).
+
+    Test ini menjaga agar koreksi jam tidak diam-diam kembali ke angka lama.
+    """
+    from app.core.config import Settings
+
+    default = Settings()
+    assert default.session_pagi_siang_minutes == 180
+    assert default.session_sore_malam_minutes == 240
+
+    aktif = get_settings()
+    assert aktif.session_pagi_siang_minutes == 180, (
+        "SESSION_PAGI_SIANG_MINUTES di .env harus 180 (09:00-12:00)"
+    )
+    assert aktif.session_sore_malam_minutes == 240, (
+        "SESSION_SORE_MALAM_MINUTES di .env harus 240 (17:00-21:00)"
+    )
