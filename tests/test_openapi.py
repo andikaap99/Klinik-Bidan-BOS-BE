@@ -22,6 +22,7 @@ EXPECTED_PATHS = {
     "/api/v1/visits/{visit_id}",
     "/api/v1/visits/{visit_id}/cancel",
     "/api/v1/visits/{visit_id}/status",
+    "/api/v1/queue",
     "/api/v1/estimation",
 }
 
@@ -95,6 +96,7 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "VisitEstimation",
         "VisitItem",
         "VisitListResponse",
+        "QueueResponse",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"
 

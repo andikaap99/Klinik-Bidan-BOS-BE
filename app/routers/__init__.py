@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.routers import auth, health, patients, services, visits
+from app.routers import auth, health, patients, queue, services, visits
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -10,3 +10,4 @@ api_router.include_router(auth.router)
 api_router.include_router(services.router)
 api_router.include_router(patients.router)
 api_router.include_router(visits.router)
+api_router.include_router(queue.router)

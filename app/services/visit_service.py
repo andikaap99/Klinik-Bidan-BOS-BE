@@ -492,3 +492,82 @@ async def update_status(
     await session.commit()
     await session.refresh(visit)
     return visit
+
+
+async def get_queue(
+    session: AsyncSession, visit_date: date, sesi: str
+) -> dict:
+    """Antrian aktif satu tanggal + sesi (kontrak 6.7).
+
+    - `sedang_diperiksa`: kunjungan berstatus `diperiksa` (maksimal satu;
+      bila ada lebih dari satu karena data lama, diambil nomor terkecil).
+    - `items`: kunjungan berstatus `antre`, urut nomor antrean, lengkap dengan
+      `estimasi_menit` dari view `v_queue_estimation` (0 bila tidak ada di depan).
+
+    Tidak menyertakan kunjungan `selesai`/`batal`.
+    """
+    rows = (
+        await session.execute(
+            select(Visit, Patient, Service)
+            .join(Patient, Patient.id == Visit.patient_id)
+            .join(Service, Service.id == Visit.service_id)
+            .where(
+                Visit.visit_date == visit_date,
+                Visit.sesi == sesi,
+                Visit.status.in_(_ACTIVE_STATUSES),
+            )
+            .order_by(Visit.queue_number)
+        )
+    ).all()
+
+    estimasi = {
+        row.visit_id: int(row.estimasi_menit or 0)
+        for row in (
+            await session.execute(
+                text(
+                    """
+                    SELECT visit_id, estimasi_menit
+                    FROM v_queue_estimation
+                    WHERE visit_date = :d AND sesi = CAST(:s AS visit_session)
+                    """
+                ).bindparams(d=visit_date, s=sesi)
+            )
+        ).mappings()
+    }
+
+    sedang_diperiksa = None
+    items: list[dict] = []
+    for visit, patient, service in rows:
+        patient_ref = {
+            "id": patient.id,
+            "no_rm": patient.no_rm,
+            "nama_lengkap": patient.nama_lengkap,
+        }
+        service_ref = {"id": service.id, "nama": service.nama}
+        if visit.status == "diperiksa":
+            if sedang_diperiksa is None:
+                sedang_diperiksa = {
+                    "visit_id": visit.id,
+                    "queue_number": visit.queue_number,
+                    "patient": patient_ref,
+                    "service": service_ref,
+                }
+            continue
+        items.append(
+            {
+                "visit_id": visit.id,
+                "queue_number": visit.queue_number,
+                "patient": patient_ref,
+                "service": service_ref,
+                "status": visit.status,
+                "keluhan": visit.keluhan,
+                "estimasi_menit": estimasi.get(visit.id, 0),
+            }
+        )
+
+    return {
+        "visit_date": visit_date,
+        "sesi": sesi,
+        "sedang_diperiksa": sedang_diperiksa,
+        "items": items,
+    }
