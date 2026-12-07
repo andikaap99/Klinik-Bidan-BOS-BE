@@ -318,3 +318,103 @@ async def test_patch_pasien_lain_404(client, make_patient, unique_username) -> N
         headers={"Authorization": f"Bearer {token}"},
     )
     assert res.status_code == 404
+
+
+# ---------- Duplikat lewat PATCH (Jira 3.2.1) ----------
+
+
+async def test_patch_menjadi_duplikat_409(client, pasien_account, make_patient) -> None:
+    """PATCH tidak boleh dipakai mengakali aturan duplikat create."""
+    guardian = f"PJ-{uuid.uuid4().hex[:8]}"
+    nama = f"Kembar {uuid.uuid4().hex[:6]}"
+    pertama = await make_patient(
+        nama_lengkap=nama,
+        tanggal_lahir="2026-02-02",
+        jenis_kelamin="L",
+        nama_penanggung_jawab=guardian,
+    )
+    kedua = await make_patient(
+        nama_lengkap=f"Lain {uuid.uuid4().hex[:6]}",
+        tanggal_lahir="2026-02-03",
+        jenis_kelamin="L",
+        nama_penanggung_jawab=guardian,
+    )
+
+    res = await client.patch(
+        f"/patients/{kedua['id']}",
+        json={
+            "nama_lengkap": nama.upper(),  # beda huruf besar tetap dianggap sama
+            "tanggal_lahir": "2026-02-02",
+            "nama_penanggung_jawab": guardian,
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["code"] == "PATIENT_EXISTS"
+    assert res.json()["message"] == "Data sudah terdaftar, hubungi klinik"
+
+    # Data pasien kedua tidak berubah setelah penolakan
+    cek = await client.get(f"/patients/{kedua['id']}", headers=pasien_account["headers"])
+    assert cek.json()["nama_lengkap"] != nama.upper()
+    assert cek.json()["tanggal_lahir"] == "2026-02-03"
+
+    # Pasien pertama tetap utuh
+    cek1 = await client.get(f"/patients/{pertama['id']}", headers=pasien_account["headers"])
+    assert cek1.json()["nama_lengkap"] == nama
+
+
+async def test_patch_dirinya_sendiri_tidak_dianggap_duplikat(
+    client, pasien_account, make_patient
+) -> None:
+    """Mengirim nilai yang sama dengan dirinya sendiri harus lolos (200)."""
+    guardian = f"PJ-{uuid.uuid4().hex[:8]}"
+    nama = f"Diri {uuid.uuid4().hex[:6]}"
+    p = await make_patient(
+        nama_lengkap=nama,
+        tanggal_lahir="2026-03-03",
+        jenis_kelamin="P",
+        nama_penanggung_jawab=guardian,
+    )
+
+    # Field identitas sama persis + ubah alamat -> harus 200
+    res = await client.patch(
+        f"/patients/{p['id']}",
+        json={
+            "nama_lengkap": nama,
+            "tanggal_lahir": "2026-03-03",
+            "nama_penanggung_jawab": guardian,
+            "alamat": "Jl. Baru No. 1",
+        },
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["alamat"] == "Jl. Baru No. 1"
+    assert res.json()["nama_lengkap"] == nama
+
+    # Hanya ubah alamat juga 200
+    res2 = await client.patch(
+        f"/patients/{p['id']}",
+        json={"alamat": "Jl. Baru No. 2"},
+        headers=pasien_account["headers"],
+    )
+    assert res2.status_code == 200
+    assert res2.json()["alamat"] == "Jl. Baru No. 2"
+
+
+async def test_patch_nama_sama_penanggung_jawab_beda_200(
+    client, pasien_account, make_patient
+) -> None:
+    """Kombinasi berbeda (PJ lain) bukan duplikat."""
+    nama = f"Bayi {uuid.uuid4().hex[:6]}"
+    p = await make_patient(
+        nama_lengkap=nama,
+        tanggal_lahir="2026-04-04",
+        jenis_kelamin="L",
+        nama_penanggung_jawab=f"PJ-{uuid.uuid4().hex[:8]}",
+    )
+    res = await client.patch(
+        f"/patients/{p['id']}",
+        json={"nama_penanggung_jawab": f"PJ-{uuid.uuid4().hex[:8]}"},
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 200, res.text

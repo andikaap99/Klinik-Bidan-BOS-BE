@@ -231,3 +231,93 @@ def make_patient(client, pasien_account: dict):
         return res.json()
 
     return _create
+
+
+# ---------- Fixture area kunjungan (dipakai lintas file test) ----------
+
+from datetime import date  # noqa: E402
+
+from sqlalchemy import delete  # noqa: E402
+
+from app.core.config import get_settings  # noqa: E402
+from app.db import get_session_factory  # noqa: E402
+from app.models import ClinicClosure, QueueCounter, Visit  # noqa: E402
+
+
+@pytest.fixture
+def set_kuota(monkeypatch):
+    """Nyalakan kuota dengan panjang sesi & toleransi tertentu (menit)."""
+
+    def _set(pagi: int = 0, sore: int = 0, toleransi: int = 0) -> None:
+        base = get_settings()
+        monkeypatch.setattr(
+            "app.services.visit_service.get_settings",
+            lambda: base.model_copy(
+                update={
+                    "session_pagi_siang_minutes": pagi,
+                    "session_sore_malam_minutes": sore,
+                    "session_overflow_tolerance_minutes": toleransi,
+                }
+            ),
+        )
+
+    return _set
+
+
+@pytest.fixture
+async def slot_bersih():
+    """Bersihkan kunjungan/counter/closure pada satu tanggal (isolasi test)."""
+
+    async def _clean(d: date) -> None:
+        async with get_session_factory()() as session:
+            async with session.begin():
+                await session.execute(delete(Visit).where(Visit.visit_date == d))
+                await session.execute(
+                    delete(QueueCounter).where(QueueCounter.visit_date == d)
+                )
+                await session.execute(
+                    delete(ClinicClosure).where(ClinicClosure.tanggal == d)
+                )
+
+    return _clean
+
+
+@pytest.fixture
+async def add_closure():
+    """Sisipkan baris hari tutup: sesi None = seharian, selain itu sesi tertentu."""
+
+    async def _add(d: date, sesi: str | None = None, alasan: str | None = None) -> None:
+        async with get_session_factory()() as session:
+            async with session.begin():
+                session.add(ClinicClosure(tanggal=d, sesi=sesi, alasan=alasan))
+
+    return _add
+
+
+@pytest.fixture
+def make_visit(client, pasien_account, make_patient):
+    """Factory booking: kembalikan (status_code, json)."""
+
+    async def _book(
+        patient_id: str, service_id: int, visit_date: str, sesi: str = "pagi_siang", **kw
+    ):
+        res = await client.post(
+            "/visits",
+            json={
+                "patient_id": patient_id,
+                "service_id": service_id,
+                "visit_date": visit_date,
+                "sesi": sesi,
+                **kw,
+            },
+            headers=pasien_account["headers"],
+        )
+        return res.status_code, res.json()
+
+    return _book
+
+
+@pytest.fixture
+async def service_ids(client, pasien_account) -> dict:
+    res = await client.get("/services", headers=pasien_account["headers"])
+    return {item["kode"]: item["id"] for item in res.json()["items"]}

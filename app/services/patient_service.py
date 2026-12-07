@@ -25,24 +25,45 @@ def _patient_not_found() -> ApiError:
     return ApiError(code="NOT_FOUND", message=_NOT_FOUND_MESSAGE, status_code=404)
 
 
-async def _check_duplicate(session: AsyncSession, data: PatientCreate) -> None:
-    """Deteksi duplikat lintas akun sebelum insert (kontrak 4.2)."""
-    if data.nik:
-        existing = await session.scalar(select(Patient).where(Patient.nik == data.nik))
+async def _assert_not_duplicate(
+    session: AsyncSession,
+    *,
+    nik: str | None,
+    nama_lengkap: str,
+    tanggal_lahir,
+    nama_penanggung_jawab: str | None,
+    exclude_id=None,
+) -> None:
+    """Deteksi duplikat lintas akun (kontrak 4.2), dipakai create & update.
+
+    `exclude_id` dipakai saat PATCH agar pasien tidak dianggap bentrok dengan
+    dirinya sendiri.
+    """
+    if nik:
+        query = select(Patient.id).where(Patient.nik == nik)
     else:
         # Aturan bayi: nama + tanggal lahir + penanggung jawab (nama tak peka huruf besar)
-        existing = await session.scalar(
-            select(Patient).where(
-                func.lower(Patient.nama_lengkap) == data.nama_lengkap.lower(),
-                Patient.tanggal_lahir == data.tanggal_lahir,
-                func.coalesce(Patient.nama_penanggung_jawab, "")
-                == (data.nama_penanggung_jawab or ""),
-            )
+        query = select(Patient.id).where(
+            func.lower(Patient.nama_lengkap) == nama_lengkap.lower(),
+            Patient.tanggal_lahir == tanggal_lahir,
+            func.coalesce(Patient.nama_penanggung_jawab, "")
+            == (nama_penanggung_jawab or ""),
         )
-    if existing is not None:
-        raise ApiError(
-            code="PATIENT_EXISTS", message=_EXISTS_MESSAGE, status_code=409
-        )
+    if exclude_id is not None:
+        query = query.where(Patient.id != exclude_id)
+    if await session.scalar(query) is not None:
+        raise ApiError(code="PATIENT_EXISTS", message=_EXISTS_MESSAGE, status_code=409)
+
+
+async def _check_duplicate(session: AsyncSession, data: PatientCreate) -> None:
+    """Duplikat saat membuat profil baru (kontrak 4.2)."""
+    await _assert_not_duplicate(
+        session,
+        nik=data.nik,
+        nama_lengkap=data.nama_lengkap,
+        tanggal_lahir=data.tanggal_lahir,
+        nama_penanggung_jawab=data.nama_penanggung_jawab,
+    )
 
 
 async def list_patients(
@@ -114,8 +135,30 @@ async def update_patient(
         raise ApiError(code="FORBIDDEN", message=_FORBIDDEN_UPDATE_MESSAGE, status_code=403)
     if patient.user_id != user.id:
         raise _patient_not_found()
-    for field, value in data.model_dump(exclude_unset=True).items():
+
+    changes = data.model_dump(exclude_unset=True)
+
+    # Nilai efektif setelah PATCH: aturan duplikat (kontrak 4.2) juga berlaku
+    # di sini agar tidak bisa diakali lewat endpoint ubah. Pasien sendiri
+    # dikecualikan lewat exclude_id.
+    await _assert_not_duplicate(
+        session,
+        nik=patient.nik,
+        nama_lengkap=changes.get("nama_lengkap", patient.nama_lengkap),
+        tanggal_lahir=changes.get("tanggal_lahir", patient.tanggal_lahir),
+        nama_penanggung_jawab=changes.get(
+            "nama_penanggung_jawab", patient.nama_penanggung_jawab
+        ),
+        exclude_id=patient.id,
+    )
+
+    for field, value in changes.items():
         setattr(patient, field, value)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        raise ApiError(
+            code="PATIENT_EXISTS", message=_EXISTS_MESSAGE, status_code=409
+        ) from exc
     await session.refresh(patient)
     return patient
