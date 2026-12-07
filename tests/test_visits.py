@@ -752,3 +752,209 @@ async def test_panjang_sesi_sesuai_jam_praktik() -> None:
     assert aktif.session_sore_malam_minutes == 240, (
         "SESSION_SORE_MALAM_MINUTES di .env harus 240 (17:00-21:00)"
     )
+
+
+# ---------- Estimasi waktu tunggu (kontrak 6.4, Jira 2.5.2) ----------
+
+
+async def test_estimasi_nomor_pertama_tanpa_antrean_di_depan(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+
+    res = await client.get(
+        f"/estimation?visit_id={booked['id']}", headers=pasien_account["headers"]
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body) == {
+        "visit_id", "queue_number", "sesi", "status",
+        "antrean_di_depan", "estimasi_menit", "perkiraan_dipanggil",
+    }
+    assert body["visit_id"] == booked["id"]
+    assert body["antrean_di_depan"] == 0
+    assert body["estimasi_menit"] == 0
+    assert body["status"] == "antre"
+
+    await slot_bersih(d)
+
+
+async def test_estimasi_jumlah_durasi_antrean_di_depan(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Nomor 3: di depan ada IBU_HAMIL(60) + IMUNISASI(15) = 75 menit."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p1 = await make_patient()
+    p2 = await make_patient()
+    p3 = await make_patient()
+    _, b1 = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat(), sesi="sore_malam")
+    _, b2 = await make_visit(p2["id"], service_ids["IMUNISASI"], d.isoformat(), sesi="sore_malam")
+    _, b3 = await make_visit(p3["id"], service_ids["KB"], d.isoformat(), sesi="sore_malam")
+    assert [b1["queue_number"], b2["queue_number"], b3["queue_number"]] == [1, 2, 3]
+
+    res = await client.get(
+        f"/estimation?visit_id={b3['id']}", headers=pasien_account["headers"]
+    )
+    body = res.json()
+    assert body["queue_number"] == 3
+    assert body["antrean_di_depan"] == 2
+    assert body["estimasi_menit"] == 75
+
+    # Nomor 2: hanya IBU_HAMIL di depan
+    res2 = await client.get(
+        f"/estimation?visit_id={b2['id']}", headers=pasien_account["headers"]
+    )
+    assert res2.json()["estimasi_menit"] == 60
+    assert res2.json()["antrean_di_depan"] == 1
+
+    await slot_bersih(d)
+
+
+async def test_estimasi_pasien_diperiksa_dihitung_penuh(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Sesuai kontrak: yang sedang `diperiksa` dihitung penuh durasinya."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p1 = await make_patient()
+    p2 = await make_patient()
+    _, b1 = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat(), sesi="sore_malam")
+    _, b2 = await make_visit(p2["id"], service_ids["KB"], d.isoformat(), sesi="sore_malam")
+
+    async with get_session_factory()() as session:
+        async with session.begin():
+            await session.execute(
+                update(Visit).where(Visit.id == b1["id"]).values(status="diperiksa")
+            )
+
+    res = await client.get(
+        f"/estimation?visit_id={b2['id']}", headers=pasien_account["headers"]
+    )
+    body = res.json()
+    assert body["antrean_di_depan"] == 1
+    assert body["estimasi_menit"] == 60  # IBU_HAMIL dihitung penuh
+
+    # Kunjungan yang sedang diperiksa tetap bisa melihat estimasinya sendiri
+    res_self = await client.get(
+        f"/estimation?visit_id={b1['id']}", headers=pasien_account["headers"]
+    )
+    assert res_self.status_code == 200
+    assert res_self.json()["status"] == "diperiksa"
+    assert res_self.json()["estimasi_menit"] == 0
+
+    await slot_bersih(d)
+
+
+async def test_estimasi_kunjungan_batal_tidak_dihitung(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """Kunjungan batal tidak memakan waktu antrean."""
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p1 = await make_patient()
+    p2 = await make_patient()
+    _, b1 = await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat(), sesi="sore_malam")
+    _, b2 = await make_visit(p2["id"], service_ids["KB"], d.isoformat(), sesi="sore_malam")
+    assert (
+        await client.post(f"/visits/{b1['id']}/cancel", headers=pasien_account["headers"])
+    ).status_code == 200
+
+    res = await client.get(
+        f"/estimation?visit_id={b2['id']}", headers=pasien_account["headers"]
+    )
+    body = res.json()
+    assert body["antrean_di_depan"] == 0
+    assert body["estimasi_menit"] == 0
+
+    await slot_bersih(d)
+
+
+async def test_estimasi_perkiraan_dipanggil_sekarang_plus_estimasi(
+    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    """`perkiraan_dipanggil` = sekarang + estimasi, berzona +07:00."""
+    from datetime import datetime as dt
+
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p1 = await make_patient()
+    p2 = await make_patient()
+    await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat(), sesi="sore_malam")
+    _, b2 = await make_visit(p2["id"], service_ids["KB"], d.isoformat(), sesi="sore_malam")
+
+    sebelum = dt.now(TZ)
+    res = await client.get(
+        f"/estimation?visit_id={b2['id']}", headers=pasien_account["headers"]
+    )
+    sesudah = dt.now(TZ)
+    body = res.json()
+    assert body["estimasi_menit"] == 60
+
+    teks = body["perkiraan_dipanggil"]
+    assert teks.endswith("+07:00"), teks
+    dipanggil = dt.fromisoformat(teks)
+    assert sebelum + timedelta(minutes=60) <= dipanggil <= sesudah + timedelta(minutes=60)
+
+    await slot_bersih(d)
+
+
+async def test_estimasi_akses_dan_error(
+    client, pasien_account, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d = _today() + timedelta(days=6)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(p["id"], service_ids["USG"], d.isoformat(), sesi="sore_malam")
+
+    # Bidan boleh melihat
+    res_bidan = await client.get(
+        f"/estimation?visit_id={booked['id']}",
+        headers={"Authorization": f"Bearer {bidan_token}"},
+    )
+    assert res_bidan.status_code == 200
+
+    # Kunjungan milik akun lain -> 404
+    other = f"o_{uuid.uuid4().hex[:12]}"
+    await client.post(
+        "/register",
+        json={"nama_lengkap": "Orang Lain", "username": other, "password": "rahasia123"},
+    )
+    token = (
+        await client.post("/login", json={"username": other, "password": "rahasia123"})
+    ).json()["access_token"]
+    res_other = await client.get(
+        f"/estimation?visit_id={booked['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res_other.status_code == 404
+
+    # Id tidak ada -> 404; bukan UUID -> 422; tanpa visit_id -> 422
+    assert (
+        await client.get(
+            f"/estimation?visit_id={uuid.uuid4()}", headers=pasien_account["headers"]
+        )
+    ).status_code == 404
+    res_bad = await client.get("/estimation?visit_id=1", headers=pasien_account["headers"])
+    assert res_bad.status_code == 422
+    assert res_bad.json()["code"] == "VALIDATION_ERROR"
+    assert (
+        await client.get("/estimation", headers=pasien_account["headers"])
+    ).status_code == 422
+
+    # Status selesai/batal -> 404
+    async with get_session_factory()() as session:
+        async with session.begin():
+            await session.execute(
+                update(Visit).where(Visit.id == booked["id"]).values(status="selesai")
+            )
+    assert (
+        await client.get(
+            f"/estimation?visit_id={booked['id']}", headers=pasien_account["headers"]
+        )
+    ).status_code == 404
+
+    await slot_bersih(d)

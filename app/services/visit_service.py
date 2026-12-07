@@ -273,3 +273,57 @@ async def cancel_visit(session: AsyncSession, user: User, visit_id: uuid.UUID) -
     await session.commit()
     await session.refresh(visit)
     return visit
+
+
+async def get_estimation(
+    session: AsyncSession, user: User, visit_id: uuid.UUID
+) -> dict:
+    """Estimasi waktu tunggu (kontrak 6.4) dari view `v_queue_estimation`.
+
+    - `antrean_di_depan`: jumlah kunjungan `antre`/`diperiksa` dengan nomor
+      lebih kecil di tanggal + sesi yang sama.
+    - `estimasi_menit`: jumlah `avg_duration_minutes` kunjungan tersebut
+      (pasien yang sedang `diperiksa` dihitung penuh, sesuai kontrak).
+    - `perkiraan_dipanggil`: waktu sekarang + `estimasi_menit`.
+
+    Akses: pemilik (pasien) atau bidan. Data milik akun lain 404, dan
+    kunjungan yang sudah `selesai`/`batal` juga 404.
+    """
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise _visit_not_found()
+    if user.role == "pasien":
+        patient = await session.get(Patient, visit.patient_id)
+        if patient is None or patient.user_id != user.id:
+            raise _visit_not_found()
+    if visit.status not in _ACTIVE_STATUSES:
+        # Kontrak: 404 jika sudah bukan `antre`/`diperiksa`
+        raise _visit_not_found()
+
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT antrean_di_depan, estimasi_menit
+                FROM v_queue_estimation
+                WHERE visit_id = :vid
+                """
+            ).bindparams(vid=visit_id)
+        )
+    ).mappings().first()
+    if row is None:
+        raise _visit_not_found()
+
+    estimasi_menit = int(row["estimasi_menit"] or 0)
+    dipanggil = datetime.now(ZoneInfo(get_settings().timezone)) + timedelta(
+        minutes=estimasi_menit
+    )
+    return {
+        "visit_id": visit.id,
+        "queue_number": visit.queue_number,
+        "sesi": visit.sesi,
+        "status": visit.status,
+        "antrean_di_depan": int(row["antrean_di_depan"] or 0),
+        "estimasi_menit": estimasi_menit,
+        "perkiraan_dipanggil": dipanggil,
+    }

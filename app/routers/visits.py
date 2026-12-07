@@ -16,7 +16,12 @@ from app.schemas.common import (
     error_examples,
     error_response,
 )
-from app.schemas.visit import VisitCreate, VisitCreated, VisitDetail
+from app.schemas.visit import (
+    VisitCreate,
+    VisitCreated,
+    VisitDetail,
+    VisitEstimation,
+)
 from app.services import visit_service
 
 PasienOnly = Annotated[User, Depends(require_role("pasien"))]
@@ -149,3 +154,44 @@ async def cancel_visit(
     visit = await visit_service.cancel_visit(session, user, visit_id)
     patient, service = await visit_service.get_visit_detail_context(session, visit)
     return VisitDetail(**visit_service.visit_detail(visit, patient, service))
+
+_ESTIMATION_NOT_FOUND = error_examples(
+    "Kunjungan tidak ada, milik akun lain, atau sudah selesai/batal",
+    {
+        "tidak_ada": {
+            "summary": "Tidak ada atau milik akun lain",
+            "value": {"code": "NOT_FOUND", "message": "Kunjungan tidak ditemukan"},
+        },
+        "sudah_selesai": {
+            "summary": "Status sudah selesai atau batal (bukan lagi antre/diperiksa)",
+            "value": {"code": "NOT_FOUND", "message": "Kunjungan tidak ditemukan"},
+        },
+    },
+)
+
+
+@router.get(
+    "/estimation",
+    response_model=VisitEstimation,
+    summary="Estimasi waktu tunggu kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        404: _ESTIMATION_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def get_estimation(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> VisitEstimation:
+    """Estimasi antrean untuk satu kunjungan (kontrak 6.4).
+
+    - `antrean_di_depan` = jumlah kunjungan `antre`/`diperiksa` dengan nomor
+      lebih kecil pada tanggal + sesi yang sama.
+    - `estimasi_menit` = jumlah durasi layanan mereka. Pasien yang sedang
+      `diperiksa` dihitung **penuh** durasinya, jadi estimasi cenderung
+      sedikit lebih panjang (sesuai kontrak).
+    - `perkiraan_dipanggil` = sekarang + `estimasi_menit`.
+    - Kunjungan yang sudah `selesai`/`batal`, atau milik akun lain: 404.
+    """
+    data = await visit_service.get_estimation(session, user, visit_id)
+    return VisitEstimation(**data)

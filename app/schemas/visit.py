@@ -130,3 +130,36 @@ class VisitDetail(BaseModel):
     registered_at: LocalDatetime
     started_at: LocalDatetime | None
     finished_at: LocalDatetime | None
+
+
+class VisitEstimation(BaseModel):
+    """Estimasi waktu tunggu (kontrak §6.4).
+
+    `estimasi_menit` = jumlah durasi layanan antrean di depan (status
+    `antre`/`diperiksa`, tanggal + sesi sama). `perkiraan_dipanggil` =
+    sekarang + `estimasi_menit`.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "visit_id": "9a1b2c3d-0000-0000-0000-000000000009",
+                    "queue_number": 3,
+                    "sesi": "pagi_siang",
+                    "status": "antre",
+                    "antrean_di_depan": 2,
+                    "estimasi_menit": 75,
+                    "perkiraan_dipanggil": "2026-11-08T09:45:00+07:00",
+                }
+            ]
+        }
+    )
+
+    visit_id: uuid.UUID
+    queue_number: int
+    sesi: str
+    status: str
+    antrean_di_depan: int
+    estimasi_menit: int
+    perkiraan_dipanggil: LocalDatetime
