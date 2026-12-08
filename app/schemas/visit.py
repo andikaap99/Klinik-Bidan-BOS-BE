@@ -163,3 +163,79 @@ class VisitEstimation(BaseModel):
     antrean_di_depan: int
     estimasi_menit: int
     perkiraan_dipanggil: LocalDatetime
+
+
+class VisitItem(BaseModel):
+    """Kunjungan ringkas untuk daftar (kontrak §2/§6.2)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "9a1b2c3d-0000-0000-0000-000000000009",
+                    "patient": {
+                        "id": "3f2c9a52-0000-0000-0000-000000000002",
+                        "no_rm": "RM-000001",
+                        "nama_lengkap": "Siti Aminah",
+                    },
+                    "service": {"id": 1, "nama": "Pemeriksaan Ibu Hamil"},
+                    "visit_date": "2026-11-08",
+                    "sesi": "pagi_siang",
+                    "queue_number": 3,
+                    "status": "antre",
+                }
+            ]
+        }
+    )
+
+    id: uuid.UUID
+    patient: PatientRef
+    service: ServiceRef
+    visit_date: date
+    sesi: str
+    queue_number: int
+    status: str
+
+
+class VisitListResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {
+                            "id": "9a1b2c3d-0000-0000-0000-000000000009",
+                            "patient": {
+                                "id": "3f2c9a52-0000-0000-0000-000000000002",
+                                "no_rm": "RM-000001",
+                                "nama_lengkap": "Siti Aminah",
+                            },
+                            "service": {"id": 1, "nama": "Pemeriksaan Ibu Hamil"},
+                            "visit_date": "2026-11-08",
+                            "sesi": "pagi_siang",
+                            "queue_number": 3,
+                            "status": "antre",
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 20,
+                    "offset": 0,
+                }
+            ]
+        }
+    )
+
+    items: list[VisitItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class VisitStatusUpdate(BaseModel):
+    """PATCH /visits/{id}/status — hanya dua target yang sah (kontrak §6.6)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"status": "diperiksa"}]}
+    )
+
+    status: Literal["diperiksa", "selesai"]

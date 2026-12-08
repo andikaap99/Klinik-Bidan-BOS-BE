@@ -1,15 +1,17 @@
 """Router Registrasi Kunjungan (kontrak 6.1 + 6.5). Get/daftar kunjungan menyusul."""
 
 import uuid
-from typing import Annotated
+from datetime import date
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.core.security import CurrentUser, require_role
 from app.db import SessionDep
 from app.models import User
 from app.schemas.common import (
     FORBIDDEN,
+    PATIENT_NOT_FOUND,
     UNAUTHORIZED,
     VALIDATION,
     VISIT_NOT_FOUND,
@@ -21,6 +23,8 @@ from app.schemas.visit import (
     VisitCreated,
     VisitDetail,
     VisitEstimation,
+    VisitListResponse,
+    VisitStatusUpdate,
 )
 from app.services import visit_service
 
@@ -195,3 +199,121 @@ async def get_estimation(
     """
     data = await visit_service.get_estimation(session, user, visit_id)
     return VisitEstimation(**data)
+
+
+@router.get(
+    "/visits",
+    response_model=VisitListResponse,
+    summary="Daftar kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        403: FORBIDDEN,
+        404: PATIENT_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def list_visits(
+    session: SessionDep,
+    user: CurrentUser,
+    patient_id: Annotated[uuid.UUID | None, Query()] = None,
+    status: Annotated[
+        Literal["antre", "diperiksa", "selesai", "batal"] | None, Query()
+    ] = None,
+    visit_date: Annotated[date | None, Query()] = None,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> VisitListResponse:
+    """Daftar kunjungan (kontrak 6.2).
+
+    - **Pasien**: hanya kunjungan dari profil miliknya. Bila `patient_id`
+      diisi dengan profil akun lain, response 404 (bukan list kosong).
+    - **Bidan**: semua kunjungan.
+    - Filter opsional: `status`, `visit_date` (tanggal persis),
+      `date_from`/`date_to` (rentang), plus pagination `limit`/`offset`.
+    - Urut: tanggal terbaru dulu, lalu sesi, lalu nomor antrean.
+    """
+    items, total = await visit_service.list_visits(
+        session,
+        user,
+        patient_id=patient_id,
+        status=status,
+        visit_date=visit_date,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
+    return VisitListResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get(
+    "/visits/{visit_id}",
+    response_model=VisitDetail,
+    summary="Detail kunjungan",
+    responses={
+        401: UNAUTHORIZED,
+        404: VISIT_NOT_FOUND,
+        422: VALIDATION,
+    },
+)
+async def get_visit(
+    visit_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> VisitDetail:
+    """Detail satu kunjungan (kontrak 6.3).
+
+    - Pasien hanya boleh melihat kunjungan milik profilnya sendiri.
+    - Bidan boleh melihat semua kunjungan.
+    - Tidak ada atau milik akun lain: 404 (sengaja sama, agar keberadaan
+      data tidak bisa dicek).
+
+    Bentuk response = Kunjungan detail: data ringkas + `keluhan` dan
+    timestamp (`registered_at`, `started_at`, `finished_at`).
+    """
+    visit = await visit_service.get_visit(session, user, visit_id)
+    patient, service = await visit_service.get_visit_detail_context(session, visit)
+    return VisitDetail(**visit_service.visit_detail(visit, patient, service))
+
+
+@router.patch(
+    "/visits/{visit_id}/status",
+    response_model=VisitDetail,
+    summary="Ubah status kunjungan (bidan)",
+    responses={
+        401: UNAUTHORIZED,
+        403: error_response(
+            "Hanya bidan yang boleh mengubah status",
+            "FORBIDDEN",
+            "Hanya bidan yang bisa mengubah status kunjungan",
+        ),
+        404: VISIT_NOT_FOUND,
+        409: error_response(
+            "Transisi status tidak sah (alur: antre -> diperiksa -> selesai)",
+            "INVALID_STATUS_TRANSITION",
+            "Status tidak bisa diubah dari 'selesai' ke 'diperiksa'. "
+            "Alur: antre -> diperiksa -> selesai",
+        ),
+        422: VALIDATION,
+    },
+)
+async def update_visit_status(
+    visit_id: uuid.UUID,
+    payload: VisitStatusUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> VisitDetail:
+    """Ubah status kunjungan (kontrak 6.6). Khusus bidan.
+
+    Alur ketat dan hanya maju satu langkah:
+
+    - `antre` -> `diperiksa`: mengisi `started_at`.
+    - `diperiksa` -> `selesai`: mengisi `finished_at`.
+
+    Selain itu (termasuk lompat `antre` -> `selesai`, atau mengulang status
+    yang sama) ditolak 409 `INVALID_STATUS_TRANSITION`. Pembatalan memakai
+    `POST /visits/{id}/cancel`, bukan endpoint ini.
+    """
+    visit = await visit_service.update_status(session, user, visit_id, payload.status)
+    patient, service = await visit_service.get_visit_detail_context(session, visit)
+    return VisitDetail(**visit_service.visit_detail(visit, patient, service))

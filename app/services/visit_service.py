@@ -327,3 +327,247 @@ async def get_estimation(
         "estimasi_menit": estimasi_menit,
         "perkiraan_dipanggil": dipanggil,
     }
+
+
+async def list_visits(
+    session: AsyncSession,
+    user: User,
+    *,
+    patient_id: uuid.UUID | None = None,
+    status: str | None = None,
+    visit_date: date | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Daftar kunjungan (kontrak 6.2).
+
+    - Pasien hanya melihat kunjungan dari profil miliknya. `patient_id` yang
+      bukan miliknya -> 404 (kontrak §1: data milik orang lain = 404).
+    - Bidan melihat semua kunjungan.
+
+    Mengembalikan (items, total); item sudah berbentuk Kunjungan ringkas.
+    """
+    stmt = (
+        select(Visit, Patient, Service)
+        .join(Patient, Patient.id == Visit.patient_id)
+        .join(Service, Service.id == Visit.service_id)
+    )
+
+    if user.role == "pasien":
+        if patient_id is not None:
+            # Validasi kepemilikan lebih dulu agar 404, bukan list kosong
+            owned = await session.scalar(
+                select(Patient.id).where(
+                    Patient.id == patient_id, Patient.user_id == user.id
+                )
+            )
+            if owned is None:
+                raise ApiError(
+                    code="NOT_FOUND", message="Pasien tidak ditemukan", status_code=404
+                )
+            stmt = stmt.where(Visit.patient_id == patient_id)
+        else:
+            stmt = stmt.where(Patient.user_id == user.id)
+    elif patient_id is not None:
+        stmt = stmt.where(Visit.patient_id == patient_id)
+
+    if status is not None:
+        stmt = stmt.where(Visit.status == status)
+    if visit_date is not None:
+        stmt = stmt.where(Visit.visit_date == visit_date)
+    if date_from is not None:
+        stmt = stmt.where(Visit.visit_date >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(Visit.visit_date <= date_to)
+
+    total = await session.scalar(
+        select(func.count()).select_from(stmt.order_by(None).subquery())
+    )
+    rows = (
+        await session.execute(
+            stmt.order_by(Visit.visit_date.desc(), Visit.sesi, Visit.queue_number)
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+
+    items = [
+        {
+            "id": visit.id,
+            "patient": {
+                "id": patient.id,
+                "no_rm": patient.no_rm,
+                "nama_lengkap": patient.nama_lengkap,
+            },
+            "service": {"id": service.id, "nama": service.nama},
+            "visit_date": visit.visit_date,
+            "sesi": visit.sesi,
+            "queue_number": visit.queue_number,
+            "status": visit.status,
+        }
+        for visit, patient, service in rows
+    ]
+    return items, int(total or 0)
+
+
+async def get_visit(session: AsyncSession, user: User, visit_id: uuid.UUID) -> Visit:
+    """Detail satu kunjungan (kontrak 6.3).
+
+    Pasien hanya pemilik; bidan boleh semua. Tidak ada / milik akun lain -> 404
+    (sengaja sama agar keberadaan data tidak bisa dicek).
+    """
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise _visit_not_found()
+    if user.role == "pasien":
+        patient = await session.get(Patient, visit.patient_id)
+        if patient is None or patient.user_id != user.id:
+            raise _visit_not_found()
+    return visit
+
+
+# Alur status yang diizinkan (kontrak 6.6): hanya maju satu langkah.
+_STATUS_TRANSITION = {
+    "antre": "diperiksa",
+    "diperiksa": "selesai",
+}
+
+
+def _invalid_transition(current: str, target: str) -> ApiError:
+    return ApiError(
+        code="INVALID_STATUS_TRANSITION",
+        message=(
+            f"Status tidak bisa diubah dari '{current}' ke '{target}'. "
+            "Alur: antre -> diperiksa -> selesai"
+        ),
+        status_code=409,
+    )
+
+
+async def update_status(
+    session: AsyncSession, user: User, visit_id: uuid.UUID, target: str
+) -> Visit:
+    """Ubah status kunjungan (kontrak 6.6). Bidan saja.
+
+    Alur ketat `antre -> diperiksa -> selesai`. `diperiksa` mengisi
+    `started_at`, `selesai` mengisi `finished_at`. Selain alur itu 409
+    `INVALID_STATUS_TRANSITION`. Pembatalan lewat endpoint `/cancel`.
+
+    UPDATE bersyarat (`WHERE status = <harus>`) agar dua request bersamaan
+    tidak sama-sama berhasil (mis. dua kali `diperiksa`).
+    """
+    if user.role != "bidan":
+        raise ApiError(
+            code="FORBIDDEN",
+            message="Hanya bidan yang bisa mengubah status kunjungan",
+            status_code=403,
+        )
+
+    visit = await session.get(Visit, visit_id)
+    if visit is None:
+        raise _visit_not_found()
+
+    if _STATUS_TRANSITION.get(visit.status) != target:
+        raise _invalid_transition(visit.status, target)
+
+    values: dict = {"status": target, "updated_at": func.now()}
+    if target == "diperiksa":
+        values["started_at"] = func.now()
+    else:  # selesai
+        values["finished_at"] = func.now()
+
+    result = await session.execute(
+        update(Visit)
+        .where(Visit.id == visit_id, Visit.status == visit.status)
+        .values(**values)
+    )
+    if result.rowcount == 0:
+        # Status berubah di antara SELECT dan UPDATE (request lain menang)
+        await session.rollback()
+        await session.refresh(visit)
+        raise _invalid_transition(visit.status, target)
+
+    await session.commit()
+    await session.refresh(visit)
+    return visit
+
+
+async def get_queue(
+    session: AsyncSession, visit_date: date, sesi: str
+) -> dict:
+    """Antrian aktif satu tanggal + sesi (kontrak 6.7).
+
+    - `sedang_diperiksa`: kunjungan berstatus `diperiksa` (maksimal satu;
+      bila ada lebih dari satu karena data lama, diambil nomor terkecil).
+    - `items`: kunjungan berstatus `antre`, urut nomor antrean, lengkap dengan
+      `estimasi_menit` dari view `v_queue_estimation` (0 bila tidak ada di depan).
+
+    Tidak menyertakan kunjungan `selesai`/`batal`.
+    """
+    rows = (
+        await session.execute(
+            select(Visit, Patient, Service)
+            .join(Patient, Patient.id == Visit.patient_id)
+            .join(Service, Service.id == Visit.service_id)
+            .where(
+                Visit.visit_date == visit_date,
+                Visit.sesi == sesi,
+                Visit.status.in_(_ACTIVE_STATUSES),
+            )
+            .order_by(Visit.queue_number)
+        )
+    ).all()
+
+    estimasi = {
+        row.visit_id: int(row.estimasi_menit or 0)
+        for row in (
+            await session.execute(
+                text(
+                    """
+                    SELECT visit_id, estimasi_menit
+                    FROM v_queue_estimation
+                    WHERE visit_date = :d AND sesi = CAST(:s AS visit_session)
+                    """
+                ).bindparams(d=visit_date, s=sesi)
+            )
+        ).mappings()
+    }
+
+    sedang_diperiksa = None
+    items: list[dict] = []
+    for visit, patient, service in rows:
+        patient_ref = {
+            "id": patient.id,
+            "no_rm": patient.no_rm,
+            "nama_lengkap": patient.nama_lengkap,
+        }
+        service_ref = {"id": service.id, "nama": service.nama}
+        if visit.status == "diperiksa":
+            if sedang_diperiksa is None:
+                sedang_diperiksa = {
+                    "visit_id": visit.id,
+                    "queue_number": visit.queue_number,
+                    "patient": patient_ref,
+                    "service": service_ref,
+                }
+            continue
+        items.append(
+            {
+                "visit_id": visit.id,
+                "queue_number": visit.queue_number,
+                "patient": patient_ref,
+                "service": service_ref,
+                "status": visit.status,
+                "keluhan": visit.keluhan,
+                "estimasi_menit": estimasi.get(visit.id, 0),
+            }
+        )
+
+    return {
+        "visit_date": visit_date,
+        "sesi": sesi,
+        "sedang_diperiksa": sedang_diperiksa,
+        "items": items,
+    }
