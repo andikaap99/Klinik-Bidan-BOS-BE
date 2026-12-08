@@ -1,0 +1,5 @@
+# Image resmi MLflow tidak membawa driver PostgreSQL (terbukti: ModuleNotFoundError).
+# SQLAlchemy 2.1 memetakan `postgresql://` ke psycopg (v3), jadi itu yang dipasang.
+# Satu-satunya alasan image turunan ini ada.
+FROM ghcr.io/mlflow/mlflow:v3.18.0
+RUN pip install --no-cache-dir "psycopg[binary]"

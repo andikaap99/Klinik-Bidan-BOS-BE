@@ -21,6 +21,8 @@ services:
       # PG18: PGDATA berpindah ke /var/lib/postgresql/<versi>/docker,
       # jadi volume harus di-mount ke /var/lib/postgresql (bukan .../data)
       - pgdata:/var/lib/postgresql
+      # Membuat DB `mlflow` saat volume masih kosong (lihat docker/initdb/).
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -53,5 +55,43 @@ services:
       retries: 10
       start_period: 15s
 
+# Jira 4.3 — tracking server MLflow. Tidak dipakai kode aplikasi; hanya untuk
+  # eksperimen model prediksi (lihat decision log).
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      # DB terpisah (`mlflow`), bukan DB aplikasi.
+      - --backend-store-uri
+      - postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/mlflow
+      - --artifacts-destination
+      - /mlartifacts
+      # Klien dari dalam jaringan Docker (mis. `http://mlflow:5000`) ditolak
+      # "Invalid Host header" — tambahkan `--allowed-hosts` bila job nanti perlu itu.
+    volumes:
+      - mlflow-artifacts:/mlartifacts
+    ports:
+      # Host localhost saja: MLflow tanpa autentikasi. Akses dari mesin lain
+      # lewat SSH tunnel: ssh -L 5000:127.0.0.1:5000 <user>@<server>
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
 volumes:
   pgdata:
+  mlflow-artifacts:

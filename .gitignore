@@ -28,6 +28,9 @@ node_modules/
 # OS
 .DS_Store
 
+# Arsip sementara dari teman (data MLflow lama, 145 MB) — bukan bagian repo
+TEMP/
+
 # Agentic
 .agents
 .agents/
