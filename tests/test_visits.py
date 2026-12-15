@@ -2,7 +2,7 @@
 
 import asyncio
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -794,12 +794,10 @@ async def test_estimasi_kunjungan_batal_tidak_dihitung(
     await slot_bersih(d)
 
 
-async def test_estimasi_perkiraan_dipanggil_sekarang_plus_estimasi(
+async def test_estimasi_perkiraan_dipanggil_dari_awal_sesi(
     client, pasien_account, make_patient, make_visit, service_ids, slot_bersih
 ) -> None:
-    """`perkiraan_dipanggil` = sekarang + estimasi, berzona +07:00."""
-    from datetime import datetime as dt
-
+    """Tanggal depan: `perkiraan_dipanggil` = awal sesi + estimasi, bukan sekarang."""
     d = _today() + timedelta(days=6)
     await slot_bersih(d)
     p1 = await make_patient()
@@ -807,20 +805,47 @@ async def test_estimasi_perkiraan_dipanggil_sekarang_plus_estimasi(
     await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat(), sesi="sore_malam")
     _, b2 = await make_visit(p2["id"], service_ids["KB"], d.isoformat(), sesi="sore_malam")
 
-    sebelum = dt.now(TZ)
     res = await client.get(
         f"/estimation?visit_id={b2['id']}", headers=pasien_account["headers"]
     )
-    sesudah = dt.now(TZ)
     body = res.json()
     assert body["estimasi_menit"] == 60
 
     teks = body["perkiraan_dipanggil"]
-    assert teks.endswith("+07:00"), teks
-    dipanggil = dt.fromisoformat(teks)
-    assert sebelum + timedelta(minutes=60) <= dipanggil <= sesudah + timedelta(minutes=60)
+    assert teks == f"{d.isoformat()}T18:00:00+07:00", teks
+    assert datetime.fromisoformat(teks) == datetime.combine(
+        d, time(17, 0), tzinfo=TZ
+    ) + timedelta(minutes=60)
 
     await slot_bersih(d)
+
+
+async def test_perkiraan_dipanggil_tiga_kondisi() -> None:
+    """Unit test helper: sebelum sesi, sesi berjalan, sesi sudah lewat."""
+    from app.services.visit_service import _perkiraan_dipanggil
+
+    d = date(2026, 12, 16)
+    besok_pagi = datetime.combine(d, time(9, 0), tzinfo=TZ)
+    sore = datetime.combine(d, time(17, 0), tzinfo=TZ)
+
+    # 1. Booking malam sebelumnya, sesi pagi besok, antrean 0 -> jam buka
+    malam = datetime.combine(d - timedelta(days=1), time(23, 0), tzinfo=TZ)
+    assert _perkiraan_dipanggil(d, "pagi_siang", 0, now=malam) == besok_pagi
+
+    # 2. Sesi berjalan (10:30) -> sekarang + estimasi
+    siang = datetime.combine(d, time(10, 30), tzinfo=TZ)
+    assert _perkiraan_dipanggil(d, "pagi_siang", 30, now=siang) == datetime.combine(
+        d, time(11, 0), tzinfo=TZ
+    )
+
+    # 3. Sesi sudah lewat (13:00) -> tetap sekarang + estimasi
+    assert _perkiraan_dipanggil(d, "pagi_siang", 15, now=sore) == sore + timedelta(
+        minutes=15
+    )
+
+    # 4. Microsecond dibuang
+    now = datetime.combine(d, time(9, 0), tzinfo=TZ).replace(microsecond=123456)
+    assert _perkiraan_dipanggil(d, "pagi_siang", 0, now=now).microsecond == 0
 
 
 async def test_estimasi_akses_dan_error(

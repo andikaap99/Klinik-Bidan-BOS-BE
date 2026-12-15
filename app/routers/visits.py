@@ -194,7 +194,9 @@ async def get_estimation(
     - `estimasi_menit` = jumlah durasi layanan mereka. Pasien yang sedang
       `diperiksa` dihitung **penuh** durasinya, jadi estimasi cenderung
       sedikit lebih panjang (sesuai kontrak).
-    - `perkiraan_dipanggil` = sekarang + `estimasi_menit`.
+    - `perkiraan_dipanggil` = `max(sekarang, awal sesi)` + `estimasi_menit`
+      (awal sesi: 09:00 pagi, 17:00 sore). Booking sebelum klinik buka dijawab
+      dengan jam buka, bukan jam mendaftar.
     - Kunjungan yang sudah `selesai`/`batal`, atau milik akun lain: 404.
     """
     data = await visit_service.get_estimation(session, user, visit_id)

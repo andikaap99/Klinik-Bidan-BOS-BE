@@ -69,6 +69,27 @@ def _session_minutes(sesi: str) -> int:
     return settings.session_sore_malam_minutes
 
 
+def _perkiraan_dipanggil(
+    visit_date: date, sesi: str, estimasi_menit: int, *, now: datetime | None = None
+) -> datetime:
+    """Jam perkiraan dipanggil (kontrak 6.4): `max(sekarang, awal sesi) + estimasi`.
+
+    Tanpa batas awal sesi, booking malam untuk sesi besok dijawab dengan jam
+    saat mendaftar. `now` bisa diinjeksi untuk test.
+    """
+    settings = get_settings()
+    tz = ZoneInfo(settings.timezone)
+    if now is None:
+        now = datetime.now(tz)
+    jam_mulai = (
+        settings.session_pagi_siang_start
+        if sesi == "pagi_siang"
+        else settings.session_sore_malam_start
+    )
+    mulai = datetime.combine(visit_date, jam_mulai, tzinfo=tz)
+    return (max(now, mulai) + timedelta(minutes=estimasi_menit)).replace(microsecond=0)
+
+
 async def _check_closure(session: AsyncSession, visit_date: date, sesi: str) -> None:
     """Hari tutup: baris `sesi IS NULL` = seharian, selain itu sesi tertentu."""
     closure_id = await session.scalar(
@@ -284,7 +305,8 @@ async def get_estimation(
       lebih kecil di tanggal + sesi yang sama.
     - `estimasi_menit`: jumlah `avg_duration_minutes` kunjungan tersebut
       (pasien yang sedang `diperiksa` dihitung penuh, sesuai kontrak).
-    - `perkiraan_dipanggil`: waktu sekarang + `estimasi_menit`.
+    - `perkiraan_dipanggil`: `max(sekarang, awal sesi) + estimasi_menit`, jadi
+      booking sebelum klinik buka dijawab dengan jam buka sesi, bukan jam daftar.
 
     Akses: pemilik (pasien) atau bidan. Data milik akun lain 404, dan
     kunjungan yang sudah `selesai`/`batal` juga 404.
@@ -315,9 +337,7 @@ async def get_estimation(
         raise _visit_not_found()
 
     estimasi_menit = int(row["estimasi_menit"] or 0)
-    dipanggil = datetime.now(ZoneInfo(get_settings().timezone)) + timedelta(
-        minutes=estimasi_menit
-    )
+    dipanggil = _perkiraan_dipanggil(visit.visit_date, visit.sesi, estimasi_menit)
     return {
         "visit_id": visit.id,
         "queue_number": visit.queue_number,

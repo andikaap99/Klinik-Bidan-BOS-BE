@@ -137,7 +137,8 @@ class VisitEstimation(BaseModel):
 
     `estimasi_menit` = jumlah durasi layanan antrean di depan (status
     `antre`/`diperiksa`, tanggal + sesi sama). `perkiraan_dipanggil` =
-    sekarang + `estimasi_menit`.
+    `max(sekarang, awal sesi) + estimasi_menit` — booking sebelum klinik buka
+    dijawab dengan jam buka sesi (09:00 pagi, 17:00 sore), bukan jam daftar.
     """
 
     model_config = ConfigDict(
@@ -150,7 +151,7 @@ class VisitEstimation(BaseModel):
                     "status": "antre",
                     "antrean_di_depan": 2,
                     "estimasi_menit": 75,
-                    "perkiraan_dipanggil": "2026-11-08T09:45:00+07:00",
+                    "perkiraan_dipanggil": "2026-11-08T10:15:00+07:00",
                 }
             ]
         }
