@@ -25,10 +25,12 @@ from app.schemas.visit import (
     VisitEstimation,
     VisitListResponse,
     VisitStatusUpdate,
+    WalkInCreate,
 )
 from app.services import visit_service
 
 PasienOnly = Annotated[User, Depends(require_role("pasien"))]
+BidanOnly = Annotated[User, Depends(require_role("bidan"))]
 
 _CONFLICTS = error_examples(
     "Konflik aturan bisnis booking (duplikat, hari tutup, kuota sesi)",
@@ -115,8 +117,71 @@ async def create_visit(
       17:00–21:00 (240 menit).
     - Nomor antrean dari `next_queue_number(tanggal, sesi)`, diambil dalam
       transaksi yang sama dengan INSERT; nomor yang ditolak tidak terbakar.
+    - **Persalinan (`IBU_BERSALIN`)** tetap bisa dibooking lewat aplikasi
+      (durasi 0 menit, tidak tertahan kuota; hari tutup tetap 409
+      `CLINIC_CLOSED`). Untuk kasus darurat, bidan juga bisa memakai
+      `POST /visits/walk-in` (kontrak 6.8).
     """
     visit, service = await visit_service.create_visit(session, user, payload)
+    return VisitCreated(
+        id=visit.id,
+        patient_id=visit.patient_id,
+        service=service,
+        visit_date=visit.visit_date,
+        sesi=visit.sesi,
+        queue_number=visit.queue_number,
+        status=visit.status,
+    )
+
+
+_WALKIN_NOT_FOUND = error_examples(
+    "Profil pasien atau layanan persalinan tidak ada",
+    {
+        "pasien_tidak_ada": {
+            "summary": "patient_id tidak ada / sudah dihapus atau digabung",
+            "value": {"code": "NOT_FOUND", "message": "Pasien tidak ditemukan"},
+        },
+        "layanan_tidak_ada": {
+            "summary": "Layanan IBU_BERSALIN tidak ada di master layanan",
+            "value": {"code": "NOT_FOUND", "message": "Layanan tidak ditemukan"},
+        },
+    },
+)
+
+
+@router.post(
+    "/visits/walk-in",
+    response_model=VisitCreated,
+    status_code=201,
+    summary="Pendaftaran darurat persalinan (walk-in)",
+    responses={
+        401: UNAUTHORIZED,
+        403: FORBIDDEN,
+        404: _WALKIN_NOT_FOUND,
+        409: error_response(
+            "Pasien sudah punya kunjungan persalinan aktif hari ini",
+            "VISIT_DUPLICATE",
+            "Pasien sudah terdaftar pada layanan ini di tanggal tersebut",
+        ),
+        422: VALIDATION,
+    },
+)
+async def create_walk_in(
+    payload: WalkInCreate, session: SessionDep, user: BidanOnly
+) -> VisitCreated:
+    """Pendaftaran darurat persalinan oleh bidan (kontrak 6.8).
+
+    - Layanan **tetap** `IBU_BERSALIN`; tidak ada parameter `service_id`.
+    - `visit_date` = hari ini, `sesi` = `pagi_siang` bila sebelum 12:00,
+      selain itu `sore_malam` (Asia/Jakarta).
+    - Status langsung `diperiksa` (`started_at` terisi) — pasien darurat
+      langsung dilayani.
+    - Hari tutup, kuota, dan jendela tanggal **tidak diperiksa** (darurat).
+    - Nomor antrean tetap dari `next_queue_number()`, tanpa nomor prioritas.
+    - Duplikat tetap berlaku: 409 `VISIT_DUPLICATE` bila pasien sudah punya
+      kunjungan persalinan aktif hari ini.
+    """
+    visit, service = await visit_service.create_walk_in(session, user, payload)
     return VisitCreated(
         id=visit.id,
         patient_id=visit.patient_id,
