@@ -1,3 +1,4 @@
+from datetime import time
 from functools import lru_cache
 from typing import Literal
 
@@ -39,6 +40,10 @@ class Settings(BaseSettings):
     # Nilai <= 0 menonaktifkan validasi kuota (bila klinik belum menetapkan).
     session_pagi_siang_minutes: int = 180
     session_sore_malam_minutes: int = 240
+    # Jam mulai sesi, dipakai untuk `perkiraan_dipanggil` (kontrak 6.4):
+    # booking sebelum klinik buka dijawab dengan jam buka, bukan jam mendaftar.
+    session_pagi_siang_start: time = time(9, 0)
+    session_sore_malam_start: time = time(17, 0)
     # Toleransi menit di luar panjang sesi (keputusan: nilai X menyusul klinik)
     session_overflow_tolerance_minutes: int = 15
 
