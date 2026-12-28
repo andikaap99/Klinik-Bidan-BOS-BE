@@ -1,14 +1,14 @@
 """Router analitik rule-based (kontrak 8.x)."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 
 from app.core.security import require_role
 from app.db import SessionDep
 from app.models import User
-from app.schemas.analytics import ClusteringResponse
+from app.schemas.analytics import ClusteringResponse, PatientVisitDistribution
 from app.schemas.common import FORBIDDEN, UNAUTHORIZED, VALIDATION
 from app.services import analytics_service
 
@@ -42,3 +42,39 @@ async def get_clustering(
     """
     data = await analytics_service.clustering_usia(session, date_from, date_to)
     return ClusteringResponse(**data)
+
+
+@router.get(
+    "/patient-visit-distribution",
+    response_model=PatientVisitDistribution,
+    summary="Sebaran kunjungan per bulan dan per hari",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_visit_distribution(
+    session: SessionDep,
+    user: BidanOnly,
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+    timezone: Annotated[str | None, Query(max_length=64)] = None,
+    normal_band_method: Annotated[
+        Literal["stddev", "iqr", "poisson"], Query()
+    ] = "stddev",
+) -> PatientVisitDistribution:
+    """Sebaran kunjungan bulanan + rata-rata harian (khusus bidan).
+
+    - `year` default tahun berjalan menurut `timezone` (default zona aplikasi).
+    - `timezone` hanya memengaruhi penentuan "hari ini"; `visit_date` bertipe
+      tanggal, bukan timestamp.
+    - `normal_band_method`: `stddev` (default), `iqr`, atau `poisson`; rentang
+      normal dihitung dari 12 nilai bulanan tahun yang diminta.
+    - Rata-rata harian memakai hari yang sudah berjalan; hari tutup seharian
+      (`clinic_closures` dengan `sesi` NULL) tidak dihitung sebagai hari
+      berjalan. Tahun depan: rata-rata 0.
+    - `poisson_pmf` adalah kurva teoretis dari `average_per_day`.
+    """
+    data = await analytics_service.visit_distribution(
+        session,
+        year=year,
+        timezone=timezone,
+        normal_band_method=normal_band_method,
+    )
+    return PatientVisitDistribution(**data)

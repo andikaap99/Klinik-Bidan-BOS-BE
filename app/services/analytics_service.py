@@ -10,10 +10,14 @@ Tidak ada model KMeans yang dijalankan di runtime; label dihitung per request
 dari `patients.tanggal_lahir` + `visits.visit_date`.
 """
 
-from datetime import date
+import math
+from datetime import date, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.errors import ApiError
 
 _SEGMEN_URUT = ("Bayi", "Anak", "Dewasa")
 
@@ -126,4 +130,213 @@ async def clustering_usia(
         "total_kunjungan": total,
         "terbanyak": terbanyak,
         "segmen": segmen,
+    }
+
+
+# ---------- Sebaran kunjungan per bulan & hari (rule-based) ----------
+
+_BULAN = (
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+)
+_HARI = (
+    (1, "Sen", "Mon"),
+    (2, "Sel", "Tue"),
+    (3, "Rab", "Wed"),
+    (4, "Kam", "Thu"),
+    (5, "Jum", "Fri"),
+    (6, "Sab", "Sat"),
+    (7, "Min", "Sun"),
+)
+_METODE_BAND = ("stddev", "iqr", "poisson")
+
+
+def _persentil(nilai: list[int], p: float) -> float:
+    """Persentil interpolasi linear (metode sama dengan numpy default)."""
+    urut = sorted(nilai)
+    posisi = (len(urut) - 1) * p
+    bawah = int(posisi)
+    atas = min(bawah + 1, len(urut) - 1)
+    return float(urut[bawah] + (urut[atas] - urut[bawah]) * (posisi - bawah))
+
+
+def _band_bulanan(visits: list[int], metode: str) -> tuple[float, float]:
+    """Rentang normal dari 12 nilai bulanan (selalu ada, tidak mungkin NaN)."""
+    rata = sum(visits) / len(visits)
+    if metode == "iqr":
+        bawah, atas = _persentil(visits, 0.25), _persentil(visits, 0.75)
+    elif metode == "poisson":
+        sebar = 1.96 * (rata**0.5)
+        bawah, atas = rata - sebar, rata + sebar
+    else:  # stddev (populasi 12 bulan)
+        varian = sum((x - rata) ** 2 for x in visits) / len(visits)
+        sebar = varian**0.5
+        bawah, atas = rata - sebar, rata + sebar
+    return round(max(bawah, 0.0), 2), round(max(atas, 0.0), 2)
+
+
+def _poisson_pmf(lam: float) -> list[dict]:
+    """PMF Poisson untuk k=0..batas; batas mengikuti lambda agar ekor tertutup."""
+    batas = min(max(10, int(lam + 4 * (lam**0.5)) + 1), 100)
+    if lam <= 0:
+        return [{"k": 0, "probability": 1.0}] + [
+            {"k": k, "probability": 0.0} for k in range(1, batas + 1)
+        ]
+    return [
+        {
+            "k": k,
+            "probability": round(
+                math.exp(-lam + k * math.log(lam) - math.lgamma(k + 1)), 6
+            ),
+        }
+        for k in range(batas + 1)
+    ]
+
+
+def _resolve_timezone(nama: str | None):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    dari_settings = get_settings().timezone
+    nama = nama or dari_settings
+    try:
+        return nama, ZoneInfo(nama)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ApiError(
+            code="VALIDATION_ERROR",
+            message=f"Zona waktu tidak dikenal: {nama}",
+            status_code=422,
+        ) from exc
+
+
+async def visit_distribution(
+    session: AsyncSession,
+    *,
+    year: int | None,
+    timezone: str | None,
+    normal_band_method: str,
+) -> dict:
+    """Sebaran kunjungan bulanan + rata-rata harian (kontrak analitik).
+
+    - Default tahun = tahun berjalan pada zona `timezone` (default `.env`).
+    - Hari yang dihitung hanya sampai hari ini untuk tahun berjalan; tahun depan
+      tidak punya hari berjalan sehingga semua rata-rata 0.
+    - Hari tutup **seharian** (`clinic_closures.sesi IS NULL`) tidak dihitung
+      sebagai hari berjalan, sehingga tidak menurunkan rata-rata.
+    - Rentang normal bulanan memakai 12 nilai bulanan tahun yang diminta
+      (opsi A), bukan riwayat lintas tahun.
+    """
+    from datetime import date, datetime
+
+    if normal_band_method not in _METODE_BAND:
+        raise ApiError(
+            code="VALIDATION_ERROR",
+            message="normal_band_method harus stddev, iqr, atau poisson",
+            status_code=422,
+        )
+    nama_zona, tz = _resolve_timezone(timezone)
+    hari_ini = datetime.now(tz).date()
+    tahun = year or hari_ini.year
+    awal = date(tahun, 1, 1)
+    if tahun < hari_ini.year:
+        akhir = date(tahun, 12, 31)
+    elif tahun == hari_ini.year:
+        akhir = hari_ini
+    else:
+        akhir = None
+
+    jumlah_bulan: dict[int, int] = {}
+    jumlah_hari_minggu: dict[int, int] = {}
+    hari_berjalan = 0
+    hari_per_minggu = {d: 0 for d, _, _ in _HARI}
+
+    if akhir is not None:
+        param = {"awal": awal, "akhir": akhir}
+        for row in (
+            await session.execute(
+                text(
+                    """
+                    SELECT extract(month FROM visit_date)::int AS bulan,
+                           count(*)::int AS jumlah
+                    FROM visits
+                    WHERE status <> 'batal'
+                      AND visit_date BETWEEN :awal AND :akhir
+                    GROUP BY 1
+                    """
+                ).bindparams(**param)
+            )
+        ).mappings():
+            jumlah_bulan[row["bulan"]] = row["jumlah"]
+        for row in (
+            await session.execute(
+                text(
+                    """
+                    SELECT extract(isodow FROM visit_date)::int AS dow,
+                           count(*)::int AS jumlah
+                    FROM visits
+                    WHERE status <> 'batal'
+                      AND visit_date BETWEEN :awal AND :akhir
+                    GROUP BY 1
+                    """
+                ).bindparams(**param)
+            )
+        ).mappings():
+            jumlah_hari_minggu[row["dow"]] = row["jumlah"]
+
+        libur = {
+            row[0]
+            for row in (
+                await session.execute(
+                    text(
+                        """
+                        SELECT tanggal FROM clinic_closures
+                        WHERE sesi IS NULL
+                          AND tanggal BETWEEN :awal AND :akhir
+                        """
+                    ).bindparams(**param)
+                )
+            ).all()
+        }
+        tanggal = awal
+        while tanggal <= akhir:
+            if tanggal not in libur:
+                hari_berjalan += 1
+                hari_per_minggu[tanggal.isoweekday()] += 1
+            tanggal += timedelta(days=1)
+
+    total = sum(jumlah_bulan.values())
+    monthly_visits = [jumlah_bulan.get(b, 0) for b in range(1, 13)]
+    bawah, atas = _band_bulanan(monthly_visits, normal_band_method)
+    rata_harian = round(total / hari_berjalan, 2) if hari_berjalan else 0.0
+
+    return {
+        "year": tahun,
+        "timezone": nama_zona,
+        "monthly": [
+            {
+                "month": b,
+                "label": _BULAN[b - 1],
+                "visits": monthly_visits[b - 1],
+                "normal_min": bawah,
+                "normal_max": atas,
+            }
+            for b in range(1, 13)
+        ],
+        "daily_poisson": {
+            "average_per_day": rata_harian,
+            "unit": "pasien/hari",
+            "by_weekday": [
+                {
+                    "weekday": dow,
+                    "label": label,
+                    "label_en": label_en,
+                    "average_visits": (
+                        round(jumlah_hari_minggu.get(dow, 0) / hari_per_minggu[dow], 2)
+                        if hari_per_minggu[dow]
+                        else 0.0
+                    ),
+                }
+                for dow, label, label_en in _HARI
+            ],
+            "poisson_pmf": _poisson_pmf(rata_harian),
+        },
     }

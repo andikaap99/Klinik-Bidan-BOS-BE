@@ -114,3 +114,131 @@ class ClusteringResponse(BaseModel):
     total_kunjungan: int
     terbanyak: SegmenTerbanyak | None
     segmen: list[SegmenUsia]
+
+
+class MonthlyVisit(BaseModel):
+    """Jumlah kunjungan satu bulan + rentang normal statistik."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "month": 1,
+                    "label": "Jan",
+                    "visits": 5,
+                    "normal_min": 3.0,
+                    "normal_max": 6.5,
+                }
+            ]
+        }
+    )
+
+    month: int
+    label: str
+    visits: int
+    normal_min: float
+    normal_max: float
+
+
+class WeekdayAverage(BaseModel):
+    """Rata-rata kunjungan per hari dalam seminggu (ISO: 1=Senin, 7=Minggu)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "weekday": 1,
+                    "label": "Sen",
+                    "label_en": "Mon",
+                    "average_visits": 3.2,
+                }
+            ]
+        }
+    )
+
+    weekday: int
+    label: str
+    label_en: str
+    average_visits: float
+
+
+class PoissonPoint(BaseModel):
+    """Satu titik PMF Poisson."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"k": 0, "probability": 0.033373}]}
+    )
+
+    k: int
+    probability: float
+
+
+class DailyPoisson(BaseModel):
+    """Sebaran harian + kurva Poisson teoretis."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "average_per_day": 3.4,
+                    "unit": "pasien/hari",
+                    "by_weekday": [
+                        {
+                            "weekday": 2,
+                            "label": "Sel",
+                            "label_en": "Tue",
+                            "average_visits": 3.8,
+                        }
+                    ],
+                    "poisson_pmf": [{"k": 0, "probability": 0.033373}],
+                }
+            ]
+        }
+    )
+
+    average_per_day: float
+    unit: str
+    by_weekday: list[WeekdayAverage]
+    poisson_pmf: list[PoissonPoint]
+
+
+class PatientVisitDistribution(BaseModel):
+    """Response `GET /patient-visit-distribution`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "year": 2026,
+                    "timezone": "Asia/Jakarta",
+                    "monthly": [
+                        {
+                            "month": 1,
+                            "label": "Jan",
+                            "visits": 5,
+                            "normal_min": 3.0,
+                            "normal_max": 6.5,
+                        }
+                    ],
+                    "daily_poisson": {
+                        "average_per_day": 3.4,
+                        "unit": "pasien/hari",
+                        "by_weekday": [
+                            {
+                                "weekday": 1,
+                                "label": "Sen",
+                                "label_en": "Mon",
+                                "average_visits": 3.2,
+                            }
+                        ],
+                        "poisson_pmf": [{"k": 0, "probability": 0.033373}],
+                    },
+                }
+            ]
+        }
+    )
+
+    year: int
+    timezone: str
+    monthly: list[MonthlyVisit]
+    daily_poisson: DailyPoisson
