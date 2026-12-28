@@ -557,13 +557,25 @@ async def test_cancel_membebaskan_kuota_sesi(
     await slot_bersih(d)
 
 
-# ---------- Persalinan (IBU_BERSALIN) & kuota ----------
+# ---------- Persalinan: khusus walk-in (kontrak 6.8) ----------
+
+
+def _sesi_sekarang() -> str:
+    return "pagi_siang" if datetime.now(TZ).hour < 12 else "sore_malam"
+
+
+async def _walk_in(client, bidan_token, patient_id, **kw):
+    return await client.post(
+        "/visits/walk-in",
+        json={"patient_id": patient_id, **kw},
+        headers={"Authorization": f"Bearer {bidan_token}"},
+    )
 
 
 async def test_persalinan_tetap_bisa_daftar_saat_sesi_penuh(
-    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+    make_patient, make_visit, service_ids, slot_bersih, set_kuota
 ) -> None:
-    """Persalinan (durasi 0) tidak boleh tertahan kuota sesi yang sudah penuh."""
+    """Persalinan (durasi 0) tetap bisa dibooking lewat aplikasi meski kuota penuh."""
     d = _today() + timedelta(days=5)
     await slot_bersih(d)
     set_kuota(pagi=60, toleransi=0)
@@ -583,13 +595,9 @@ async def test_persalinan_tetap_bisa_daftar_saat_sesi_penuh(
 
 
 async def test_persalinan_tetap_bisa_daftar_saat_sisa_negatif(
-    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, set_kuota
+    make_patient, make_visit, service_ids, slot_bersih, set_kuota
 ) -> None:
-    """Saat kuota terpakai melebihi panjang sesi (sisa negatif), persalinan lolos.
-
-    Sesi 60 menit + toleransi 45: IBU_HAMIL 60 lalu BEROBAT 45 membuat
-    sisa = -45. Layanan berdurasi tetap ditolak, persalinan (0 menit) diterima.
-    """
+    """Saat sisa kuota negatif, layanan berdurasi ditolak tapi persalinan lolos."""
     d = _today() + timedelta(days=5)
     await slot_bersih(d)
     set_kuota(pagi=60, toleransi=45)
@@ -598,15 +606,12 @@ async def test_persalinan_tetap_bisa_daftar_saat_sisa_negatif(
     p2 = await make_patient()
     p3 = await make_patient()
     assert (await make_visit(p1["id"], service_ids["IBU_HAMIL"], d.isoformat()))[0] == 201
-    # 45 <= 0 + 45 -> masuk lewat toleransi, sisa menjadi -45
     assert (await make_visit(p2["id"], service_ids["BEROBAT"], d.isoformat()))[0] == 201
 
-    # Sisa -45: layanan berdurasi tidak muat lagi
     code_kb, body_kb = await make_visit(p3["id"], service_ids["KB"], d.isoformat())
     assert code_kb == 409, body_kb
     assert body_kb["code"] == "QUOTA_EXCEEDED"
 
-    # Persalinan (0 menit) tetap bisa daftar
     p4 = await make_patient()
     code, body = await make_visit(p4["id"], service_ids["IBU_BERSALIN"], d.isoformat())
     assert code == 201, body
@@ -615,9 +620,9 @@ async def test_persalinan_tetap_bisa_daftar_saat_sisa_negatif(
 
 
 async def test_persalinan_di_hari_tutup_tetap_409(
-    client, pasien_account, make_patient, make_visit, service_ids, slot_bersih, add_closure
+    make_patient, make_visit, service_ids, slot_bersih, add_closure
 ) -> None:
-    """Klinik tutup = bidan tidak ada, termasuk untuk persalinan."""
+    """Booking aplikasi tetap menghormati hari tutup, termasuk persalinan."""
     d = _today() + timedelta(days=5)
     await slot_bersih(d)
     await add_closure(d, alasan="Libur nasional")
@@ -628,6 +633,103 @@ async def test_persalinan_di_hari_tutup_tetap_409(
     assert body["code"] == "CLINIC_CLOSED"
 
     await slot_bersih(d)
+
+
+async def test_walkin_201_langsung_diperiksa(
+    client, bidan_token, make_patient, service_ids, slot_bersih
+) -> None:
+    """Bidan daftarkan persalinan: status diperiksa, hari ini, sesi berjalan."""
+    today = _today()
+    await slot_bersih(today)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    p = await make_patient()
+
+    res = await _walk_in(client, bidan_token, p["id"], keluhan="Mau bersalin")
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert set(body) == {
+        "id", "patient_id", "service", "visit_date", "sesi", "queue_number", "status"
+    }
+    assert body["status"] == "diperiksa"
+    assert body["visit_date"] == today.isoformat()
+    assert body["sesi"] == _sesi_sekarang()
+    assert body["service"]["id"] == service_ids["IBU_BERSALIN"]
+    assert body["queue_number"] >= 1
+
+    # started_at terisi, keluhan tersimpan
+    detail = (await client.get(f"/visits/{body['id']}", headers=bidan)).json()
+    assert detail["started_at"] is not None
+    assert detail["keluhan"] == "Mau bersalin"
+
+    # Langsung tampil sebagai sedang diperiksa di antrean
+    q = await client.get(
+        f"/queue?visit_date={today.isoformat()}&sesi={body['sesi']}", headers=bidan
+    )
+    assert q.status_code == 200
+    assert q.json()["sedang_diperiksa"]["visit_id"] == body["id"]
+
+    await slot_bersih(today)
+
+
+async def test_walkin_hanya_bidan_403(
+    client, pasien_account, make_patient, slot_bersih
+) -> None:
+    today = _today()
+    await slot_bersih(today)
+    p = await make_patient()
+    res = await client.post(
+        "/visits/walk-in",
+        json={"patient_id": p["id"]},
+        headers=pasien_account["headers"],
+    )
+    assert res.status_code == 403
+    assert res.json()["code"] == "FORBIDDEN"
+    await slot_bersih(today)
+
+
+async def test_walkin_pasien_tidak_ada_404(
+    client, bidan_token, slot_bersih
+) -> None:
+    today = _today()
+    await slot_bersih(today)
+    res = await _walk_in(client, bidan_token, str(uuid.uuid4()))
+    assert res.status_code == 404
+    assert res.json()["code"] == "NOT_FOUND"
+    await slot_bersih(today)
+
+
+async def test_walkin_duplikat_409(
+    client, bidan_token, make_patient, slot_bersih
+) -> None:
+    today = _today()
+    await slot_bersih(today)
+    p = await make_patient()
+    assert (await _walk_in(client, bidan_token, p["id"])).status_code == 201
+    res = await _walk_in(client, bidan_token, p["id"])
+    assert res.status_code == 409
+    assert res.json()["code"] == "VISIT_DUPLICATE"
+    await slot_bersih(today)
+
+
+async def test_walkin_abaikan_hari_tutup_dan_kuota_penuh(
+    client,
+    bidan_token,
+    make_patient,
+    slot_bersih,
+    add_closure,
+    set_kuota,
+) -> None:
+    """Darurat tetap diterima walau klinik tutup dan sesi penuh."""
+    today = _today()
+    await slot_bersih(today)
+    await add_closure(today, alasan="Libur nasional")
+    set_kuota(pagi=15, sore=15, toleransi=0)
+    p = await make_patient()
+
+    res = await _walk_in(client, bidan_token, p["id"])
+    assert res.status_code == 201, res.text
+
+    await slot_bersih(today)
 
 
 async def test_timestamp_response_pakai_zona_jakarta(

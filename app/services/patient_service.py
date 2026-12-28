@@ -8,7 +8,7 @@ Aturan:
 - NIK tidak bisa diubah lewat endpoint; bidan tidak bisa mengubah profil.
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,18 +66,41 @@ async def _check_duplicate(session: AsyncSession, data: PatientCreate) -> None:
     )
 
 
+def _like_pattern(q: str) -> str:
+    """Pola ILIKE aman: `%`/`_`/`\\` dari user di-escape, bukan wildcard."""
+    aman = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{aman}%"
+
+
 async def list_patients(
-    session: AsyncSession, user: User, limit: int, offset: int
+    session: AsyncSession,
+    user: User,
+    limit: int,
+    offset: int,
+    q: str | None = None,
 ) -> PatientListResponse:
-    if user.role != "pasien":
+    """Pasien: profil miliknya. Bidan: semua profil aktif + pencarian `q`.
+
+    `q` mencocokkan `nama_lengkap` atau `no_rm` (tidak peka huruf besar).
+    """
+    if user.role not in ("pasien", "bidan"):
         raise ApiError(
-            code="FORBIDDEN", message="Hanya pasien yang punya profil sendiri", status_code=403
+            code="FORBIDDEN", message="Role tidak diizinkan untuk endpoint ini", status_code=403
         )
     base = select(Patient).where(
-        Patient.user_id == user.id,
         Patient.deleted_at.is_(None),
         Patient.merged_into_id.is_(None),
     )
+    if user.role == "pasien":
+        base = base.where(Patient.user_id == user.id)
+    if q and q.strip():
+        pola = _like_pattern(q.strip())
+        base = base.where(
+            or_(
+                Patient.nama_lengkap.ilike(pola, escape="\\"),
+                Patient.no_rm.ilike(pola, escape="\\"),
+            )
+        )
     total = await session.scalar(select(func.count()).select_from(base.subquery()))
     patients = (
         await session.scalars(
@@ -93,12 +116,19 @@ async def list_patients(
 
 
 async def create_patient(session: AsyncSession, user: User, data: PatientCreate) -> Patient:
-    if user.role != "pasien":
+    """Pasien: profil milik akun. Bidan: profil tanpa akun (`user_id` NULL).
+
+    Profil buatan bidan dipakai untuk pendaftaran darurat (walk-in) bila
+    pasien belum punya akun/profil.
+    """
+    if user.role not in ("pasien", "bidan"):
         raise ApiError(
-            code="FORBIDDEN", message="Hanya pasien yang bisa mendaftarkan profil", status_code=403
+            code="FORBIDDEN", message="Role tidak diizinkan untuk endpoint ini", status_code=403
         )
     await _check_duplicate(session, data)
-    patient = Patient(user_id=user.id, **data.model_dump())
+    patient = Patient(
+        user_id=user.id if user.role == "pasien" else None, **data.model_dump()
+    )
     session.add(patient)
     try:
         await session.commit()

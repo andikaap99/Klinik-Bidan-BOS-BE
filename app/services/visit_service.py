@@ -24,10 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.models import ClinicClosure, Patient, Service, User, Visit
-from app.schemas.visit import VisitCreate
+from app.schemas.visit import VisitCreate, WalkInCreate
 
 _BOOKING_WINDOW_DAYS = 7
 _DUPLICATE_MESSAGE = "Pasien sudah terdaftar pada layanan ini di tanggal tersebut"
+_PERSALINAN_KODE = "IBU_BERSALIN"
 _CLOSED_MESSAGE = "Klinik tutup pada tanggal tersebut, pilih tanggal lain"
 _QUOTA_MESSAGE = "Kuota sesi pada tanggal tersebut sudah penuh, pilih tanggal atau sesi lain"
 # Nama constraint partial unique index (pengaman race deteksi duplikat)
@@ -203,6 +204,87 @@ async def create_visit(
     except IntegrityError as exc:
         # Race dua request duplikat bersamaan; unique index menahan.
         # Rollback tx juga mengembalikan counter, nomor tidak terbakar.
+        if _is_visit_duplicate(exc):
+            raise ApiError(
+                code="VISIT_DUPLICATE", message=_DUPLICATE_MESSAGE, status_code=409
+            ) from exc
+        raise
+    await session.refresh(visit)
+    return visit, service
+
+
+def _current_sesi(now: datetime) -> str:
+    """Sesi berjalan untuk walk-in: pagi bila sebelum pukul 12:00, selain itu sore."""
+    return "pagi_siang" if now.hour < 12 else "sore_malam"
+
+
+async def create_walk_in(
+    session: AsyncSession, user: User, data: WalkInCreate
+) -> tuple[Visit, Service]:
+    """Pendaftaran darurat persalinan oleh bidan (kontrak 6.8).
+
+    - Layanan tetap `IBU_BERSALIN` (tidak bisa dipilih lain).
+    - Tanggal = hari ini, sesi = sesi berjalan.
+    - Status langsung `diperiksa` (`started_at` = sekarang).
+    - Hari tutup, kuota, dan jendela tanggal tidak berlaku (darurat).
+    - Nomor antrean tetap dari `next_queue_number()`, tanpa prioritas.
+    """
+    if user.role != "bidan":
+        raise ApiError(
+            code="FORBIDDEN",
+            message="Role tidak diizinkan untuk endpoint ini",
+            status_code=403,
+        )
+
+    service = await session.scalar(
+        select(Service).where(Service.kode == _PERSALINAN_KODE)
+    )
+    if service is None:
+        raise ApiError(code="NOT_FOUND", message="Layanan tidak ditemukan", status_code=404)
+
+    patient = await session.get(Patient, data.patient_id)
+    if (
+        patient is None
+        or patient.deleted_at is not None
+        or patient.merged_into_id is not None
+    ):
+        raise ApiError(code="NOT_FOUND", message="Pasien tidak ditemukan", status_code=404)
+
+    now = datetime.now(ZoneInfo(get_settings().timezone))
+    visit_date = now.date()
+    sesi = _current_sesi(now)
+
+    duplicate = await session.scalar(
+        select(Visit.id).where(
+            Visit.patient_id == data.patient_id,
+            Visit.visit_date == visit_date,
+            Visit.service_id == service.id,
+            Visit.status != "batal",
+        )
+    )
+    if duplicate is not None:
+        raise ApiError(code="VISIT_DUPLICATE", message=_DUPLICATE_MESSAGE, status_code=409)
+
+    queue_number = await session.scalar(
+        text("SELECT next_queue_number(:d, CAST(:s AS visit_session))").bindparams(
+            d=visit_date, s=sesi
+        )
+    )
+    visit = Visit(
+        patient_id=patient.id,
+        service_id=service.id,
+        visit_date=visit_date,
+        sesi=sesi,
+        queue_number=queue_number,
+        status="diperiksa",
+        keluhan=data.keluhan,
+        registered_by=user.id,
+        started_at=now,
+    )
+    session.add(visit)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
         if _is_visit_duplicate(exc):
             raise ApiError(
                 code="VISIT_DUPLICATE", message=_DUPLICATE_MESSAGE, status_code=409

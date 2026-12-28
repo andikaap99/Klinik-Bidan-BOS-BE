@@ -19,6 +19,7 @@ EXPECTED_PATHS = {
     "/api/v1/patients",
     "/api/v1/patients/{patient_id}",
     "/api/v1/visits",
+    "/api/v1/visits/walk-in",
     "/api/v1/visits/{visit_id}",
     "/api/v1/visits/{visit_id}/cancel",
     "/api/v1/visits/{visit_id}/status",
@@ -295,11 +296,13 @@ async def test_security_sesuai_kontrak(spec) -> None:
 
 async def test_contoh_403_sama_dengan_pesan_nyata(client, bidan_token) -> None:
     """Contoh 403 di Swagger harus memakai pesan yang benar-benar dikirim."""
-    # Endpoint khusus pasien dipanggil bidan -> "Role tidak diizinkan ..."
-    res = await client.get("/patients", headers={"Authorization": f"Bearer {bidan_token}"})
+    # Endpoint khusus pasien (booking) dipanggil bidan -> "Role tidak diizinkan ..."
+    res = await client.post(
+        "/visits", json={}, headers={"Authorization": f"Bearer {bidan_token}"}
+    )
     assert res.status_code == 403
     spec = (await client.get("/openapi.json")).json()
-    contoh = _contoh(spec["paths"]["/api/v1/patients"]["get"], 403)
+    contoh = _contoh(spec["paths"]["/api/v1/visits"]["post"], 403)
     assert {"code": res.json()["code"], "message": res.json()["message"]} in contoh
 
     # Password lama salah -> FORBIDDEN dengan pesan berbeda

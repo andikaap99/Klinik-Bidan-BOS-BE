@@ -79,17 +79,35 @@ async def test_create_validation_422(client, pasien_account, field, value) -> No
     assert res.json()["code"] == "VALIDATION_ERROR"
 
 
-async def test_create_bidan_forbidden(client, bidan_token: str) -> None:
+async def test_create_bidan_201_tanpa_akun(client, bidan_token: str) -> None:
+    """Bidan boleh membuat profil (walk-in darurat); profilnya tanpa akun."""
+    from sqlalchemy import select
+
+    from app.db import get_session_factory
+    from app.models import Patient
+
+    nama = f"Ibu Darurat {uuid.uuid4().hex[:8]}"
     res = await client.post(
         "/patients",
         json={
-            "nama_lengkap": "Dewi",
+            "nama_lengkap": nama,
             "tanggal_lahir": "1995-04-12",
             "jenis_kelamin": "P",
         },
         headers={"Authorization": f"Bearer {bidan_token}"},
     )
-    assert res.status_code == 403
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert set(body) == {
+        "id", "no_rm", "nik", "nama_lengkap", "tanggal_lahir", "jenis_kelamin",
+        "nama_penanggung_jawab", "nomor_wa", "alamat",
+    }
+    assert body["nama_lengkap"] == nama
+    async with get_session_factory()() as session:
+        user_id = await session.scalar(
+            select(Patient.user_id).where(Patient.id == uuid.UUID(body["id"]))
+        )
+    assert user_id is None
 
 
 async def test_duplicate_nik_409(client, pasien_account, make_patient) -> None:
@@ -206,9 +224,47 @@ async def test_list_ringkas_dan_isolasi_akun(client, pasien_account, make_patien
     assert res2.json()["total"] == 0
 
 
-async def test_list_bidan_forbidden(client, bidan_token: str) -> None:
-    res = await client.get("/patients", headers={"Authorization": f"Bearer {bidan_token}"})
-    assert res.status_code == 403
+async def test_list_bidan_semua_dan_cari(
+    client, bidan_token: str, make_patient
+) -> None:
+    """Bidan melihat semua profil aktif; `q` cari nama/no_rm (bukan wildcard)."""
+    nama = f"Ani Cari {uuid.uuid4().hex[:8]}"
+    p = await make_patient(nama_lengkap=nama)
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+
+    # Bidan bisa daftar semua (pagination, default 20)
+    res = await client.get("/patients", headers=bidan)
+    assert res.status_code == 200
+    assert res.json()["total"] >= 1
+
+    # Cari sebagian nama (unik per test), tidak peka huruf besar
+    q_nama = await client.get(f"/patients?q=ani%20cari%20{nama.split()[-1]}", headers=bidan)
+    assert [i["id"] for i in q_nama.json()["items"]] == [p["id"]]
+
+    # Cari via no_rm
+    q_rm = await client.get(f"/patients?q={p['no_rm']}", headers=bidan)
+    assert q_rm.json()["total"] >= 1
+    assert p["id"] in {i["id"] for i in q_rm.json()["items"]}
+
+    # `%` dari user bukan wildcard
+    q_persen = await client.get("/patients?q=%25", headers=bidan)
+    assert q_persen.json()["total"] == 0
+
+    # Tidak ketemu
+    q_kosong = await client.get("/patients?q=tidakada_xyz_999", headers=bidan)
+    assert q_kosong.json()["total"] == 0
+    assert q_kosong.json()["items"] == []
+
+
+async def test_list_q_pasien_hanya_miliknya(
+    client, pasien_account, make_patient
+) -> None:
+    nama = f"Siti Cari {uuid.uuid4().hex[:8]}"
+    p = await make_patient(nama_lengkap=nama)
+    token = nama.split()[-1]
+    res = await client.get(f"/patients?q={token}", headers=pasien_account["headers"])
+    assert res.status_code == 200
+    assert [i["id"] for i in res.json()["items"]] == [p["id"]]
 
 
 # ---------- GET/PATCH /patients/{id} ----------

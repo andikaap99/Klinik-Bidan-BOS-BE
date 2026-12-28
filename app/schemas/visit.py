@@ -31,6 +31,24 @@ class VisitCreate(BaseModel):
     keluhan: str | None = Field(default=None, max_length=1000)
 
 
+class WalkInCreate(BaseModel):
+    """Pendaftaran darurat persalinan oleh bidan (kontrak 6.8)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "patient_id": "3f2c9a52-0000-0000-0000-000000000002",
+                    "keluhan": "Mau bersalin",
+                }
+            ]
+        }
+    )
+
+    patient_id: uuid.UUID
+    keluhan: str | None = Field(default=None, max_length=1000)
+
+
 class ServiceRef(BaseModel):
     model_config = ConfigDict(
         from_attributes=True,

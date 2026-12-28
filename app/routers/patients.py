@@ -3,11 +3,10 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 
-from app.core.security import CurrentUser, require_role
+from app.core.security import CurrentUser
 from app.db import SessionDep
-from app.models import User
 from app.schemas.common import (
     FORBIDDEN,
     PATIENT_NOT_FOUND,
@@ -23,32 +22,37 @@ from app.schemas.patient import (
 )
 from app.services import patient_service
 
-# Endpoint khusus pasien (kontrak: bidan tidak mendaftar profil)
-PasienOnly = Annotated[User, Depends(require_role("pasien"))]
-
 _PATIENT_EXISTS = error_response(
     "Duplikat: NIK sama, atau (tanpa NIK) nama + tanggal lahir + penanggung jawab sama",
     "PATIENT_EXISTS",
     "Data sudah terdaftar, hubungi klinik",
 )
 
+# Pasien, bidan (membaca semua + menambah profil walk-in). Admin belum ada.
 router = APIRouter(tags=["pasien"])
 
 
 @router.get(
     "/patients",
     response_model=PatientListResponse,
-    summary="Daftar profil pasien milik akun",
+    summary="Daftar profil pasien",
     responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
 )
 async def list_patients(
     session: SessionDep,
-    user: PasienOnly,
+    user: CurrentUser,
+    q: Annotated[str | None, Query(max_length=100)] = None,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> PatientListResponse:
-    """Daftar pasien milik akun yang login."""
-    return await patient_service.list_patients(session, user, limit, offset)
+    """Daftar profil pasien.
+
+    - **Pasien**: hanya profil milik akun yang login.
+    - **Bidan**: semua profil aktif (termasuk yang belum punya akun).
+    - `q` (opsional): cari berdasarkan `nama_lengkap` atau `no_rm`
+      (tidak peka huruf besar).
+    """
+    return await patient_service.list_patients(session, user, limit, offset, q)
 
 
 @router.post(
@@ -59,9 +63,14 @@ async def list_patients(
     responses={401: UNAUTHORIZED, 403: FORBIDDEN, 409: _PATIENT_EXISTS, 422: VALIDATION},
 )
 async def create_patient(
-    payload: PatientCreate, session: SessionDep, user: PasienOnly
+    payload: PatientCreate, session: SessionDep, user: CurrentUser
 ) -> PatientOut:
-    """Tambah profil pasien. Backend mencari dulu sebelum membuat (kontrak 4.2)."""
+    """Tambah profil pasien. Backend mencari dulu sebelum membuat (kontrak 4.2).
+
+    - **Pasien**: profil langsung menjadi milik akun yang login.
+    - **Bidan**: profil dibuat **tanpa akun** (`user_id` NULL), dipakai untuk
+      pendaftaran darurat (walk-in) bila pasien belum punya akun/profil.
+    """
     patient = await patient_service.create_patient(session, user, payload)
     return PatientOut.model_validate(patient)
 
