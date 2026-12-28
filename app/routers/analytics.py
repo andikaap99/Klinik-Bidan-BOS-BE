@@ -1,0 +1,44 @@
+"""Router analitik rule-based (kontrak 8.x)."""
+
+from datetime import date
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+
+from app.core.security import require_role
+from app.db import SessionDep
+from app.models import User
+from app.schemas.analytics import ClusteringResponse
+from app.schemas.common import FORBIDDEN, UNAUTHORIZED, VALIDATION
+from app.services import analytics_service
+
+BidanOnly = Annotated[User, Depends(require_role("bidan"))]
+
+router = APIRouter(tags=["analitik"])
+
+
+@router.get(
+    "/analytics/clustering",
+    response_model=ClusteringResponse,
+    summary="Profil usia pasien (rule-based)",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_clustering(
+    session: SessionDep,
+    user: BidanOnly,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+) -> ClusteringResponse:
+    """Distribusi kunjungan per segmen usia (kontrak 8.x, hanya bidan).
+
+    Rule-based: **Bayi** (< 12 bulan), **Anak** (12 bulan – < 14 tahun),
+    **Dewasa** (>= 14 tahun). Dihitung saat request, bukan job terjadwal.
+
+    - Tanpa `date_from`/`date_to` = seluruh riwayat.
+    - Untuk 30 hari terakhir, kirim rentangnya sendiri
+      (mis. `date_from=2026-11-29&date_to=2026-12-28`).
+    - Kunjungan `batal` tidak dihitung.
+    - Tiap segmen menyertakan `layanan_top3`; `terbanyak` = Profil Usia Dominan.
+    """
+    data = await analytics_service.clustering_usia(session, date_from, date_to)
+    return ClusteringResponse(**data)

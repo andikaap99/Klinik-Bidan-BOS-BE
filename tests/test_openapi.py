@@ -28,6 +28,7 @@ EXPECTED_PATHS = {
     "/api/v1/medical_record",
     "/api/v1/estimation",
     "/api/v1/predict",
+    "/api/v1/analytics/clustering",
 }
 
 
@@ -107,6 +108,11 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "PrediksiResponse",
         "PrediksiHari",
         "PrediksiLayanan",
+        "ClusteringResponse",
+        "SegmenUsia",
+        "SegmenTerbanyak",
+        "LayananJumlah",
+        "Periode",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"
 

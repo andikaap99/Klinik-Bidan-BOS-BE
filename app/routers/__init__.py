@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.routers import (
+    analytics,
     auth,
     health,
     medical_records,
@@ -22,3 +23,4 @@ api_router.include_router(visits.router)
 api_router.include_router(queue.router)
 api_router.include_router(medical_records.router)
 api_router.include_router(predict.router)
+api_router.include_router(analytics.router)

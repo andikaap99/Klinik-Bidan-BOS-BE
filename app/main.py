@@ -75,6 +75,12 @@ _OPENAPI_TAGS = [
         ),
     },
     {
+        "name": "analitik",
+        "description": (
+            "Analitik dashboard bidan (rule-based, dihitung saat request)."
+        ),
+    },
+    {
         "name": "prediksi",
         "description": (
             "Prediksi kedatangan 7 hari per layanan (hasil job terjadwal; "
