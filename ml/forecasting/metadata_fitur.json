@@ -1,0 +1,70 @@
+{
+  "fitur_set": "lengkap",
+  "nama_fitur_set": "Lengkap (lag + hari + libur)",
+  "n_fitur": 11,
+  "urutan_fitur": [
+    "lag_1",
+    "lag_7",
+    "lag_14",
+    "rolling_mean_7",
+    "hari_senin",
+    "hari_selasa",
+    "hari_rabu",
+    "hari_kamis",
+    "hari_jumat",
+    "hari_sabtu",
+    "is_holiday"
+  ],
+  "definisi": {
+    "lag_1": {
+      "kelompok": "Lag",
+      "deskripsi": "nilai kunjungan pada hari origin (1 hari sebelum hari ramalan pertama)"
+    },
+    "lag_7": {
+      "kelompok": "Lag",
+      "deskripsi": "nilai kunjungan 7 hari sebelum hari ramalan pertama (origin-6)"
+    },
+    "lag_14": {
+      "kelompok": "Lag",
+      "deskripsi": "nilai kunjungan 14 hari sebelum hari ramalan pertama (origin-13)"
+    },
+    "rolling_mean_7": {
+      "kelompok": "Lag",
+      "deskripsi": "rata-rata 7 hari terakhir sampai origin (inklusif)"
+    },
+    "hari_senin": {
+      "kelompok": "Kalender",
+      "deskripsi": "1 jika hari ramalan Senin"
+    },
+    "hari_selasa": {
+      "kelompok": "Kalender",
+      "deskripsi": "1 jika hari ramalan Selasa"
+    },
+    "hari_rabu": {
+      "kelompok": "Kalender",
+      "deskripsi": "1 jika hari ramalan Rabu"
+    },
+    "hari_kamis": {
+      "kelompok": "Kalender",
+      "deskripsi": "1 jika hari ramalan Kamis"
+    },
+    "hari_jumat": {
+      "kelompok": "Kalender",
+      "deskripsi": "1 jika hari ramalan Jumat"
+    },
+    "hari_sabtu": {
+      "kelompok": "Kalender",
+      "deskripsi": "1 jika hari ramalan Sabtu (Minggu = acuan)"
+    },
+    "is_holiday": {
+      "kelompok": "Hari libur",
+      "deskripsi": "1 jika hari ramalan libur nasional (holidays.ID())"
+    }
+  },
+  "fitur_tidak_dipakai_model_final": [
+    "jatuh_tempo_KB",
+    "jatuh_tempo_Imunisasi",
+    "jatuh_tempo_USG"
+  ],
+  "catatan": "Model final 4.5.2 memakai fitur set lengkap (11 fitur): lag 1/7/14, rolling mean 7, enam dummy hari (Senin-Sabtu; Minggu acuan), dan is_holiday (holidays.ID()). Fitur jatuh tempo hanya varian 4.4.3 dan tidak dipakai di model final."
+}

@@ -26,3 +26,8 @@ docker-compose*.yml
 Dockerfile
 .dockerignore
 README.md
+
+# Arsip besar yang bukan bagian image
+TEMP/
+HasilAkhirModel.zip
+.agents/

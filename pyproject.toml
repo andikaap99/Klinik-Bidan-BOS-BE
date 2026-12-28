@@ -37,6 +37,8 @@ package = false
 
 [tool.ruff]
 line-length = 100
+# Paket model handoff dari tim DS (vendor) dipakai apa adanya; jangan diformat ulang.
+exclude = ["ml"]
 target-version = "py312"
 
 [tool.ruff.lint]

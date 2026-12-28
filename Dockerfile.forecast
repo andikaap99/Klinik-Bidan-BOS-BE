@@ -1,0 +1,19 @@
+# Image job forecast harian. Terpisah dari image `api` karena dependency ML
+# (pandas/scikit-learn 1.9.1/statsmodels/holidays) berat dan terkunci versinya.
+# Sekali jalan, dipicu cron host: `docker compose run --rm forecast`
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+
+# Layer dependensi dulu agar cache build tidak hangus saat kode berubah
+COPY ml/forecasting/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt "psycopg[binary]"
+
+COPY ml/forecasting /app/ml/forecasting
+COPY app/__init__.py /app/app/__init__.py
+COPY app/jobs /app/app/jobs
+
+CMD ["python", "-m", "app.jobs.forecast"]

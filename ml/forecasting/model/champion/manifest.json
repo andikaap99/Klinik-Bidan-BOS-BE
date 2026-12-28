@@ -1,0 +1,74 @@
+{
+  "format_paket": "klinik_bidan_handoff/1.0",
+  "alias": "champion",
+  "kode_model": "hw",
+  "nama_model": "Holt-Winters",
+  "kode": "hw",
+  "fitur_set": "tanpa_fitur_eksogen",
+  "fitur": [],
+  "n_fitur": 0,
+  "horizon_maks": 7,
+  "min_riwayat_hari": 14,
+  "origin_tanggal": "2026-11-30",
+  "data_cutoff": "2026-11-30",
+  "layanan_urutan": [
+    "KB",
+    "Berobat",
+    "Ibu hamil",
+    "Imunisasi",
+    "USG",
+    "Pijat bayi",
+    "Ibu bersalin",
+    "Program kehamilan"
+  ],
+  "n_model": 8,
+  "bentuk_model": "8 layanan (forecast 7 hari)",
+  "hyperparameter": {
+    "trend": "add",
+    "damped_trend": true,
+    "seasonal": "add",
+    "seasonal_periods": 7,
+    "initialization_method": "estimated",
+    "optimized": true
+  },
+  "versi_library": {
+    "statsmodels": "0.15.0",
+    "pandas": "3.1.2",
+    "numpy": "2.4.6",
+    "joblib": "1.6.0"
+  },
+  "model": [
+    {
+      "layanan": "KB",
+      "file": "hw_m01.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "file": "hw_m02.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "file": "hw_m03.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "file": "hw_m04.joblib"
+    },
+    {
+      "layanan": "USG",
+      "file": "hw_m05.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "file": "hw_m06.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "file": "hw_m07.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "file": "hw_m08.joblib"
+    }
+  ]
+}

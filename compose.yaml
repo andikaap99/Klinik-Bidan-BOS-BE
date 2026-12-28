@@ -92,6 +92,21 @@ services:
       retries: 20
       start_period: 30s
 
+# Job forecast harian (ml/forecasting). Sekali jalan, dipicu cron host:
+  #   docker compose run --rm forecast
+  # `profiles: [job]` supaya tidak ikut `docker compose up -d`.
+  forecast:
+    build:
+      context: .
+      dockerfile: Dockerfile.forecast
+    profiles: ["job"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      TZ: ${TZ:-Asia/Jakarta}
+
 volumes:
   pgdata:
   mlflow-artifacts:

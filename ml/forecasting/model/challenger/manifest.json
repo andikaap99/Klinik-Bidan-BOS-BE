@@ -1,0 +1,332 @@
+{
+  "format_paket": "klinik_bidan_handoff/1.0",
+  "alias": "challenger",
+  "kode_model": "poisson",
+  "nama_model": "Poisson Regressor + fitur lengkap",
+  "kode": "poisson_lengkap",
+  "fitur_set": "lengkap",
+  "fitur": [
+    "lag_1",
+    "lag_7",
+    "lag_14",
+    "rolling_mean_7",
+    "hari_senin",
+    "hari_selasa",
+    "hari_rabu",
+    "hari_kamis",
+    "hari_jumat",
+    "hari_sabtu",
+    "is_holiday"
+  ],
+  "n_fitur": 11,
+  "horizon_maks": 7,
+  "min_riwayat_hari": 14,
+  "origin_tanggal": "2026-11-30",
+  "data_cutoff": "2026-11-30",
+  "layanan_urutan": [
+    "KB",
+    "Berobat",
+    "Ibu hamil",
+    "Imunisasi",
+    "USG",
+    "Pijat bayi",
+    "Ibu bersalin",
+    "Program kehamilan"
+  ],
+  "n_model": 56,
+  "bentuk_model": "8 layanan x 7 horizon (direct multi-step)",
+  "hyperparameter": {
+    "scaler": "StandardScaler",
+    "alpha": 0.1,
+    "max_iter": 1000,
+    "solver": "newton-cholesky"
+  },
+  "versi_library": {
+    "scikit_learn": "1.9.1",
+    "pandas": "3.1.2",
+    "numpy": "2.4.6",
+    "joblib": "1.6.0"
+  },
+  "model": [
+    {
+      "layanan": "KB",
+      "horizon": 1,
+      "file": "m01_h1.joblib"
+    },
+    {
+      "layanan": "KB",
+      "horizon": 2,
+      "file": "m01_h2.joblib"
+    },
+    {
+      "layanan": "KB",
+      "horizon": 3,
+      "file": "m01_h3.joblib"
+    },
+    {
+      "layanan": "KB",
+      "horizon": 4,
+      "file": "m01_h4.joblib"
+    },
+    {
+      "layanan": "KB",
+      "horizon": 5,
+      "file": "m01_h5.joblib"
+    },
+    {
+      "layanan": "KB",
+      "horizon": 6,
+      "file": "m01_h6.joblib"
+    },
+    {
+      "layanan": "KB",
+      "horizon": 7,
+      "file": "m01_h7.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 1,
+      "file": "m02_h1.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 2,
+      "file": "m02_h2.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 3,
+      "file": "m02_h3.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 4,
+      "file": "m02_h4.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 5,
+      "file": "m02_h5.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 6,
+      "file": "m02_h6.joblib"
+    },
+    {
+      "layanan": "Berobat",
+      "horizon": 7,
+      "file": "m02_h7.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 1,
+      "file": "m03_h1.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 2,
+      "file": "m03_h2.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 3,
+      "file": "m03_h3.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 4,
+      "file": "m03_h4.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 5,
+      "file": "m03_h5.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 6,
+      "file": "m03_h6.joblib"
+    },
+    {
+      "layanan": "Ibu hamil",
+      "horizon": 7,
+      "file": "m03_h7.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 1,
+      "file": "m04_h1.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 2,
+      "file": "m04_h2.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 3,
+      "file": "m04_h3.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 4,
+      "file": "m04_h4.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 5,
+      "file": "m04_h5.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 6,
+      "file": "m04_h6.joblib"
+    },
+    {
+      "layanan": "Imunisasi",
+      "horizon": 7,
+      "file": "m04_h7.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 1,
+      "file": "m05_h1.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 2,
+      "file": "m05_h2.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 3,
+      "file": "m05_h3.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 4,
+      "file": "m05_h4.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 5,
+      "file": "m05_h5.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 6,
+      "file": "m05_h6.joblib"
+    },
+    {
+      "layanan": "USG",
+      "horizon": 7,
+      "file": "m05_h7.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 1,
+      "file": "m06_h1.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 2,
+      "file": "m06_h2.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 3,
+      "file": "m06_h3.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 4,
+      "file": "m06_h4.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 5,
+      "file": "m06_h5.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 6,
+      "file": "m06_h6.joblib"
+    },
+    {
+      "layanan": "Pijat bayi",
+      "horizon": 7,
+      "file": "m06_h7.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 1,
+      "file": "m07_h1.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 2,
+      "file": "m07_h2.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 3,
+      "file": "m07_h3.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 4,
+      "file": "m07_h4.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 5,
+      "file": "m07_h5.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 6,
+      "file": "m07_h6.joblib"
+    },
+    {
+      "layanan": "Ibu bersalin",
+      "horizon": 7,
+      "file": "m07_h7.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 1,
+      "file": "m08_h1.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 2,
+      "file": "m08_h2.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 3,
+      "file": "m08_h3.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 4,
+      "file": "m08_h4.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 5,
+      "file": "m08_h5.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 6,
+      "file": "m08_h6.joblib"
+    },
+    {
+      "layanan": "Program kehamilan",
+      "horizon": 7,
+      "file": "m08_h7.joblib"
+    }
+  ]
+}

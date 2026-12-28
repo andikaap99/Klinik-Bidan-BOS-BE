@@ -31,6 +31,9 @@ node_modules/
 # Arsip sementara dari teman (data MLflow lama, 145 MB) — bukan bagian repo
 TEMP/
 
+# Paket sumber model DS (9,6 MB); yang dipakai sudah terekstrak di ml/forecasting/
+HasilAkhirModel.zip
+
 # Agentic
 .agents
 .agents/

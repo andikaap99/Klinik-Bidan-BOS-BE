@@ -75,6 +75,13 @@ _OPENAPI_TAGS = [
         ),
     },
     {
+        "name": "prediksi",
+        "description": (
+            "Prediksi kedatangan 7 hari per layanan (hasil job terjadwal; "
+            "hanya bidan)."
+        ),
+    },
+    {
         "name": "kunjungan",
         "description": (
             "Registrasi online, nomor antrean, estimasi, dan antrian aktif. "

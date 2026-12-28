@@ -1,0 +1,140 @@
+{
+  "tahap": "4.5.2",
+  "nama_registry": "klinik_bidan_forecast",
+  "nama_eksperimen": "klinik_bidan_forecasting",
+  "dibuat_pada": "2026-12-25 15:16:12",
+  "data": {
+    "n_hari_latih": 699,
+    "periode_latih_mulai": "2025-01-01",
+    "data_cutoff": "2026-11-30",
+    "n_hari_desember_tidak_dipakai": 31,
+    "periode_tidak_dipakai_mulai": "2026-12-01",
+    "periode_tidak_dipakai_akhir": "2026-12-31",
+    "n_layanan": 8,
+    "layanan_urutan": [
+      "KB",
+      "Berobat",
+      "Ibu hamil",
+      "Imunisasi",
+      "USG",
+      "Pijat bayi",
+      "Ibu bersalin",
+      "Program kehamilan"
+    ],
+    "horizon_maks": 7,
+    "origin_contoh": "2026-11-30",
+    "tanggal_ramalan_contoh": [
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07"
+    ]
+  },
+  "fitur_set": "lengkap",
+  "n_fitur": 11,
+  "urutan_fitur": [
+    "lag_1",
+    "lag_7",
+    "lag_14",
+    "rolling_mean_7",
+    "hari_senin",
+    "hari_selasa",
+    "hari_rabu",
+    "hari_kamis",
+    "hari_jumat",
+    "hari_sabtu",
+    "is_holiday"
+  ],
+  "min_riwayat_hari": 14,
+  "registry": {
+    "champion": {
+      "alias": "champion",
+      "versi": "1",
+      "kode": "hw",
+      "nama_model": "Holt-Winters",
+      "peran": "champion",
+      "status_versi": "READY",
+      "run_id": "5b93fd534e1a4a43a44b945dc2826d89",
+      "run_name": "[4.5.2] champion - Holt-Winters",
+      "logged_model_id": "m-f5211693fe1a4387bff4907efe2c1286",
+      "source_uri": "models:/m-f5211693fe1a4387bff4907efe2c1286",
+      "model_artifact_uri": "file:///C:/Users/ACER/OneDrive/Desktop/Coding/TugasPSD-KlinikBidan/mlflow_store/artifacts/models/m-f5211693fe1a4387bff4907efe2c1286/artifacts",
+      "run_artifact_uri": "file:///C:/Users/ACER/OneDrive/Desktop/Coding/TugasPSD-KlinikBidan/mlflow_store/artifacts/5b93fd534e1a4a43a44b945dc2826d89/artifacts"
+    },
+    "challenger": {
+      "alias": "challenger",
+      "versi": "2",
+      "kode": "poisson_lengkap",
+      "nama_model": "Poisson Regressor",
+      "peran": "challenger",
+      "status_versi": "READY",
+      "run_id": "e7477ef5729244b58eb966643777df46",
+      "run_name": "[4.5.2] challenger - Poisson Regressor + lengkap",
+      "logged_model_id": "m-f858f05966814005b2e13bfd8fae7435",
+      "source_uri": "models:/m-f858f05966814005b2e13bfd8fae7435",
+      "model_artifact_uri": "file:///C:/Users/ACER/OneDrive/Desktop/Coding/TugasPSD-KlinikBidan/mlflow_store/artifacts/models/m-f858f05966814005b2e13bfd8fae7435/artifacts",
+      "run_artifact_uri": "file:///C:/Users/ACER/OneDrive/Desktop/Coding/TugasPSD-KlinikBidan/mlflow_store/artifacts/e7477ef5729244b58eb966643777df46/artifacts"
+    }
+  },
+  "default_handoff": "challenger",
+  "paket": {
+    "challenger": {
+      "kode_model": "poisson",
+      "n_model": 56,
+      "bentuk": "8 layanan x 7 horizon (direct multi-step)",
+      "lokasi": "model/challenger",
+      "fitur": [
+        "lag_1",
+        "lag_7",
+        "lag_14",
+        "rolling_mean_7",
+        "hari_senin",
+        "hari_selasa",
+        "hari_rabu",
+        "hari_kamis",
+        "hari_jumat",
+        "hari_sabtu",
+        "is_holiday"
+      ]
+    },
+    "champion": {
+      "kode_model": "hw",
+      "n_model": 8,
+      "bentuk": "8 layanan (forecast 7 hari)",
+      "lokasi": "model/champion",
+      "fitur": []
+    }
+  },
+  "metrik_validasi": {
+    "champion": {
+      "deviansi_rata_seri": 0.9049875347361499,
+      "deviansi_berbobot_volume": 1.2486536292160717,
+      "mae_berbobot_volume": 0.8048595918656415,
+      "rmse_berbobot_volume": 1.053076927201945,
+      "mase_rata_seri": 1.0182033297487112,
+      "n_fold_fallback": 0.0,
+      "n_fold_clipped": 0.0
+    },
+    "challenger": {
+      "deviansi_rata_seri": 0.9004007875336065,
+      "deviansi_berbobot_volume": 1.267300093159409,
+      "mae_berbobot_volume": 0.7976623025091056,
+      "rmse_berbobot_volume": 1.0626604343451507,
+      "mase_rata_seri": 1.0102967543227466,
+      "n_fold_fallback": 0.0,
+      "n_fold_clipped": 0.0
+    }
+  },
+  "versi_library": {
+    "pandas": "3.1.2",
+    "numpy": "2.4.6",
+    "scikit_learn": "1.9.1",
+    "joblib": "1.6.0",
+    "statsmodels": "0.15.0",
+    "holidays": "0.111"
+  },
+  "catatan_status": "champion = Holt-Winters (acuan sementara/padanan Production); challenger = Poisson Regressor + fitur lengkap (kandidat/padanan Staging). Promosi challenger ke champion menunggu bukti konsisten mengalahkan Holt-Winters pada deviansi berbobot volume."
+}
