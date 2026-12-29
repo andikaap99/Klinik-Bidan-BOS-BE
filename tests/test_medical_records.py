@@ -55,7 +55,7 @@ async def test_create_201_tampilan_bidan(
     assert set(body) == {
         "visit_id", "subjective", "objective", "assessment", "plan",
         "service_details", "patient_note", "next_control_date",
-        "is_recurring", "examined_by", "created_at",
+        "is_recurring", "obat", "examined_by", "created_at",
     }
     assert body["visit_id"] == booked["id"]
     assert body["subjective"] == payload["subjective"]
@@ -242,7 +242,7 @@ async def test_get_bidan_tampilan_penuh(
     assert set(body) == {
         "visit_id", "subjective", "objective", "assessment", "plan",
         "service_details", "patient_note", "next_control_date",
-        "is_recurring", "examined_by", "created_at",
+        "is_recurring", "obat", "examined_by", "created_at",
     }
     assert body == dibuat
 
@@ -626,4 +626,58 @@ async def test_berulang_tanggal_harus_setelah_kunjungan_422(
     )
     assert res.status_code == 422
     assert res.json()["code"] == "VALIDATION_ERROR"
+    await slot_bersih(d)
+
+
+
+# ---------- Obat (diketik bidan, tanpa master) ----------
+
+
+async def test_obat_dinormalisasi_201(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    res = await client.post(
+        f"/visits/{booked['id']}/medical_record",
+        json={"obat": ["  Lecozine ", "PP", "lecozine", "", "Vitamin B6"]},
+        headers=bidan,
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["obat"] == ["Lecozine", "PP", "Vitamin B6"]
+
+    detail = await client.get(f"/visits/{booked['id']}/medical_record", headers=bidan)
+    assert detail.json()["obat"] == ["Lecozine", "PP", "Vitamin B6"]
+    await slot_bersih(d)
+
+
+async def test_obat_tanpa_isi_201(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    res = await client.post(
+        f"/visits/{booked['id']}/medical_record", json={}, headers=bidan
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["obat"] == []
+    await slot_bersih(d)
+
+
+async def test_obat_validasi_422(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, _, booked, bidan = await _visit_diperiksa(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+    )
+    for obat in (["x" * 101], [f"obat-{i}" for i in range(51)]):
+        res = await client.post(
+            f"/visits/{booked['id']}/medical_record",
+            json={"obat": obat},
+            headers=bidan,
+        )
+        assert res.status_code == 422, obat[:1]
+        assert res.json()["code"] == "VALIDATION_ERROR"
     await slot_bersih(d)

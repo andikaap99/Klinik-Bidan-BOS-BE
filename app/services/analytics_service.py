@@ -415,3 +415,53 @@ async def scheduled_patients(session: AsyncSession, week_start: date | None) -> 
         "total": len(items),
         "items": items,
     }
+
+
+async def medicine_usage(
+    session: AsyncSession,
+    *,
+    limit: int,
+    date_from: date | None,
+    date_to: date | None,
+) -> dict:
+    """Obat yang paling sering diberikan (kontrak analitik).
+
+    `jumlah` = banyaknya rekam medis/kunjungan yang mencantumkan obat itu
+    (bukan total kuantitas). Pengelompokan tanpa beda huruf besar/kecil;
+    ejaan yang ditampilkan = yang paling sering muncul.
+    """
+    where, param = _filter_sql(date_from, date_to)
+    rows = (
+        await session.execute(
+            text(
+                f"""
+                WITH ejaan AS (
+                    SELECT lower(btrim(nama)) AS kunci,
+                           btrim(nama) AS nama,
+                           count(*)::int AS n
+                    FROM medical_records m
+                    JOIN visits v ON v.id = m.visit_id
+                    CROSS JOIN LATERAL jsonb_array_elements_text(m.obat) AS nama
+                    WHERE {where}
+                    GROUP BY 1, 2
+                ), pilih AS (
+                    SELECT DISTINCT ON (kunci) kunci, nama, n
+                    FROM ejaan
+                    ORDER BY kunci, n DESC, nama
+                ), total AS (
+                    SELECT kunci, sum(n)::int AS jumlah
+                    FROM ejaan
+                    GROUP BY kunci
+                )
+                SELECT p.nama, t.jumlah
+                FROM pilih p
+                JOIN total t USING (kunci)
+                ORDER BY t.jumlah DESC, p.nama
+                LIMIT :batas
+                """
+            ).bindparams(batas=limit, **param)
+        )
+    ).mappings().all()
+    return {
+        "items": [{"nama": row["nama"], "jumlah": row["jumlah"]} for row in rows]
+    }

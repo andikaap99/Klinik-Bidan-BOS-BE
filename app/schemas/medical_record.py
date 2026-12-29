@@ -7,9 +7,15 @@ pasangan key-value tanpa perlu tahu daftar field-nya.
 
 import uuid
 from datetime import date
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from app.schemas.common import LocalDatetime
 
@@ -32,6 +38,7 @@ class MedicalRecordCreate(BaseModel):
                     "patient_note": "Perbanyak minum dan istirahat",
                     "next_control_date": "2026-11-20",
                     "is_recurring": False,
+                    "obat": ["Lecozine", "PP"],
                 }
             ]
         }
@@ -57,6 +64,30 @@ class MedicalRecordCreate(BaseModel):
             "dan layanan harus KB atau Imunisasi."
         ),
     )
+    obat: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
+    ] = Field(
+        default_factory=list,
+        max_length=50,
+        description=(
+            "Nama obat yang diketik bidan. Duplikat (tanpa beda huruf besar/kecil) "
+            "dan string kosong dibuang server."
+        ),
+    )
+
+    @field_validator("obat")
+    @classmethod
+    def _buang_duplikat(cls, nilai: list[str]) -> list[str]:
+        """Trim sudah dilakukan StringConstraints; sisakan ejaan pertama."""
+        hasil: list[str] = []
+        terlihat: set[str] = set()
+        for nama in nilai:
+            kunci = nama.lower()
+            if not kunci or kunci in terlihat:
+                continue
+            terlihat.add(kunci)
+            hasil.append(nama)
+        return hasil
 
 
 class MedicalRecordOutBidan(BaseModel):
@@ -78,6 +109,7 @@ class MedicalRecordOutBidan(BaseModel):
                     "patient_note": "Perbanyak minum dan istirahat",
                     "next_control_date": "2026-11-20",
                     "is_recurring": True,
+                    "obat": ["Lecozine", "PP"],
                     "examined_by": "3f2c9a52-0000-0000-0000-000000000001",
                     "created_at": "2026-10-20T10:30:00+07:00",
                 }
@@ -94,6 +126,7 @@ class MedicalRecordOutBidan(BaseModel):
     patient_note: str | None
     next_control_date: date | None
     is_recurring: bool
+    obat: list[str]
     examined_by: uuid.UUID | None
     created_at: LocalDatetime
 

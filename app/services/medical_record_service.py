@@ -51,6 +51,7 @@ def to_bidan(record: MedicalRecord) -> MedicalRecordOutBidan:
         patient_note=record.patient_note,
         next_control_date=record.next_control_date,
         is_recurring=record.is_recurring,
+        obat=record.obat or [],
         examined_by=record.examined_by,
         created_at=record.created_at,
     )
@@ -131,6 +132,7 @@ async def create_record(
         patient_note=data.patient_note,
         next_control_date=data.next_control_date,
         is_recurring=data.is_recurring,
+        obat=data.obat,
     )
     session.add(record)
     try:

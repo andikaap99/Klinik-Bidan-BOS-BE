@@ -36,6 +36,7 @@ class MedicalRecord(Base):
         ),
         CheckConstraint("jsonb_typeof(objective) = 'object'", name="mr_objective_obj"),
         CheckConstraint("jsonb_typeof(service_details) = 'object'", name="mr_details_obj"),
+        CheckConstraint("jsonb_typeof(obat) = 'array'", name="mr_obat_arr"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -59,6 +60,10 @@ class MedicalRecord(Base):
     # Catatan khusus per layanan (HPHT, usia kehamilan, vaksin, dll.)
     service_details: Mapped[dict] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'")
+    )
+    # Nama obat yang diketik bidan (array string, tanpa master obat)
+    obat: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'")
     )
     # "Feedback" yang tampil ke pasien versinya sendiri
     patient_note: Mapped[str | None] = mapped_column(Text)

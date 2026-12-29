@@ -10,6 +10,7 @@ from app.db import SessionDep
 from app.models import User
 from app.schemas.analytics import (
     ClusteringResponse,
+    MedicineUsageResponse,
     PatientVisitDistribution,
     ScheduledPatientsResponse,
 )
@@ -107,3 +108,31 @@ async def get_scheduled_patients(
     """
     data = await analytics_service.scheduled_patients(session, week_start)
     return ScheduledPatientsResponse(**data)
+
+
+@router.get(
+    "/analytics/medicines",
+    response_model=MedicineUsageResponse,
+    summary="Pemakaian obat terbanyak",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_medicine_usage(
+    session: SessionDep,
+    user: BidanOnly,
+    limit: Annotated[int, Query(ge=1, le=20)] = 6,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+) -> MedicineUsageResponse:
+    """Obat yang paling sering diberikan pada rekam medis (khusus bidan).
+
+    - `jumlah` = banyaknya kunjungan/rekam medis yang mencantumkan obat itu,
+      bukan total kuantitas.
+    - Pengelompokan tanpa beda huruf besar/kecil; ejaan yang ditampilkan adalah
+      yang paling sering dipakai.
+    - `limit` default 6 (maks 20); filter tanggal opsional berbasis
+      `visits.visit_date`.
+    """
+    data = await analytics_service.medicine_usage(
+        session, limit=limit, date_from=date_from, date_to=date_to
+    )
+    return MedicineUsageResponse(**data)

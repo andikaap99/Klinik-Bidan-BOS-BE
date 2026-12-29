@@ -340,3 +340,33 @@ class ScheduledPatientsResponse(BaseModel):
     week_end: date
     total: int
     items: list[ScheduledPatientItem]
+
+
+class MedicineUsageItem(BaseModel):
+    """Satu obat pada peringkat pemakaian."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"nama": "Lecozine", "jumlah": 5}]}
+    )
+
+    nama: str
+    jumlah: int
+
+
+class MedicineUsageResponse(BaseModel):
+    """Response `GET /analytics/medicines`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "items": [
+                        {"nama": "Lecozine", "jumlah": 5},
+                        {"nama": "PP", "jumlah": 3},
+                    ]
+                }
+            ]
+        }
+    )
+
+    items: list[MedicineUsageItem]
