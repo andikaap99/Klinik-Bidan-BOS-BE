@@ -374,6 +374,131 @@ class MedicineUsageResponse(BaseModel):
     items: list[MedicineUsageItem]
 
 
+class SummaryResponse(BaseModel):
+    """Response `GET /analytics/summary` (angka periode, bukan LLM)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "periode": {"dari": "2026-10-08", "sampai": "2026-11-07"},
+                    "total_kunjungan": 120,
+                    "selesai": 100,
+                    "batal": 10,
+                    "pasien_unik": 80,
+                    "pasien_baru": 15,
+                    "rata_kunjungan_per_hari": 4.0,
+                }
+            ]
+        }
+    )
+
+    periode: Periode
+    total_kunjungan: int
+    selesai: int
+    batal: int
+    pasien_unik: int
+    pasien_baru: int
+    rata_kunjungan_per_hari: float
+
+
+class TrendPoint(BaseModel):
+    """Satu titik tren; `tanggal` = awal bucket (hari/Senin/awal bulan)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"tanggal": "2026-11-01", "total": 5}]}
+    )
+
+    tanggal: date
+    total: int
+
+
+class TrendResponse(BaseModel):
+    """Response `GET /analytics/trend`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "interval": "day",
+                    "points": [
+                        {"tanggal": "2026-11-01", "total": 5},
+                        {"tanggal": "2026-11-02", "total": 0},
+                    ],
+                }
+            ]
+        }
+    )
+
+    interval: Literal["day", "week", "month"]
+    points: list[TrendPoint]
+
+
+class BreakdownLayanan(BaseModel):
+    """Jumlah kunjungan satu layanan pada periode sebaran."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"service_id": 1, "nama": "Pemeriksaan Ibu Hamil", "total": 40}]
+        }
+    )
+
+    service_id: int
+    nama: str
+    total: int
+
+
+class BreakdownSesi(BaseModel):
+    """Jumlah kunjungan per sesi (kedua sesi selalu muncul)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"sesi": "pagi_siang", "total": 70}]
+        }
+    )
+
+    sesi: Literal["pagi_siang", "sore_malam"]
+    total: int
+
+
+class BreakdownHari(BaseModel):
+    """Jumlah kunjungan per hari dalam seminggu (selalu 7 baris, Senin dulu)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"hari": "senin", "total": 20}]}
+    )
+
+    hari: Literal[
+        "senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu"
+    ]
+    total: int
+
+
+class BreakdownResponse(BaseModel):
+    """Response `GET /analytics/breakdown`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "per_layanan": [
+                        {"service_id": 1, "nama": "Pemeriksaan Ibu Hamil", "total": 40}
+                    ],
+                    "per_sesi": [
+                        {"sesi": "pagi_siang", "total": 70},
+                        {"sesi": "sore_malam", "total": 50},
+                    ],
+                    "per_hari_minggu": [{"hari": "senin", "total": 20}],
+                }
+            ]
+        }
+    )
+
+    per_layanan: list[BreakdownLayanan]
+    per_sesi: list[BreakdownSesi]
+    per_hari_minggu: list[BreakdownHari]
+
+
 class InsightResponse(BaseModel):
     """Response `GET /analytics/insight/prediksi` atau `/profil`."""
 

@@ -467,6 +467,229 @@ async def medicine_usage(
     }
 
 
+# ---------- Ringkasan, tren, dan sebaran dashboard (kontrak 8.2–8.4) ----------
+
+_HARI_NAMA = ("senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu")
+_SESI = ("pagi_siang", "sore_malam")
+
+
+def _rentang(date_from: date | None, date_to: date | None) -> tuple[date, date]:
+    """Default 30 hari terakhir (termasuk hari ini); rentang terbalik = 422."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    sampai = date_to or datetime.now(ZoneInfo(get_settings().timezone)).date()
+    dari = date_from or sampai - timedelta(days=29)
+    if dari > sampai:
+        raise ApiError(
+            code="VALIDATION_ERROR",
+            message="date_from tidak boleh setelah date_to",
+            status_code=422,
+        )
+    return dari, sampai
+
+
+async def dashboard_summary(
+    session: AsyncSession, *, date_from: date | None, date_to: date | None
+) -> dict:
+    """Angka ringkasan periode (kontrak 8.2).
+
+    - `total_kunjungan` = semua kunjungan, termasuk `batal`.
+    - `pasien_unik` = pasien berbeda pada periode itu.
+    - `pasien_baru` = pasien yang kunjungan pertamanya (bukan `batal`) jatuh
+      pada periode itu.
+    - `rata_kunjungan_per_hari` = total / jumlah hari periode (inklusif).
+    """
+    dari, sampai = _rentang(date_from, date_to)
+    param = {"dari": dari, "sampai": sampai}
+
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT count(*)::int AS total,
+                       count(*) FILTER (WHERE status = 'selesai')::int AS selesai,
+                       count(*) FILTER (WHERE status = 'batal')::int AS batal,
+                       count(DISTINCT patient_id)::int AS pasien_unik
+                FROM visits
+                WHERE visit_date BETWEEN :dari AND :sampai
+                """
+            ).bindparams(**param)
+        )
+    ).mappings().one()
+
+    pasien_baru = (
+        await session.execute(
+            text(
+                """
+                SELECT count(*)::int FROM (
+                    SELECT patient_id, min(visit_date) AS pertama
+                    FROM visits
+                    WHERE status <> 'batal'
+                    GROUP BY patient_id
+                ) t
+                WHERE t.pertama BETWEEN :dari AND :sampai
+                """
+            ).bindparams(**param)
+        )
+    ).scalar_one()
+
+    hari = (sampai - dari).days + 1
+    return {
+        "periode": {"dari": dari, "sampai": sampai},
+        "total_kunjungan": row["total"],
+        "selesai": row["selesai"],
+        "batal": row["batal"],
+        "pasien_unik": row["pasien_unik"],
+        "pasien_baru": pasien_baru,
+        "rata_kunjungan_per_hari": round(row["total"] / hari, 2),
+    }
+
+
+def _bucket(tanggal: date, interval: str) -> date:
+    """Awal bucket: hari itu sendiri, Senin minggunya, atau tanggal 1."""
+    if interval == "week":
+        return tanggal - timedelta(days=tanggal.weekday())
+    if interval == "month":
+        return tanggal.replace(day=1)
+    return tanggal
+
+
+async def visit_trend(
+    session: AsyncSession,
+    *,
+    date_from: date | None,
+    date_to: date | None,
+    interval: str,
+    service_id: int | None,
+    sesi: str | None,
+) -> dict:
+    """Tren jumlah kunjungan per hari/minggu/bulan (kontrak 8.3).
+
+    - Kunjungan `batal` tidak dihitung.
+    - Bucket tanpa kunjungan tetap muncul dengan `total: 0`.
+    - `tanggal` = awal bucket (untuk `week` = Senin, `month` = tanggal 1).
+    """
+    dari, sampai = _rentang(date_from, date_to)
+    kondisi = ["status <> 'batal'", "visit_date BETWEEN :dari AND :sampai"]
+    param: dict = {"dari": dari, "sampai": sampai}
+    if service_id is not None:
+        kondisi.append("service_id = :service_id")
+        param["service_id"] = service_id
+    if sesi is not None:
+        kondisi.append("sesi = CAST(:sesi AS visit_session)")
+        param["sesi"] = sesi
+
+    rows = (
+        await session.execute(
+            text(
+                f"""
+                SELECT visit_date, count(*)::int AS jumlah
+                FROM visits
+                WHERE {" AND ".join(kondisi)}
+                GROUP BY 1
+                """
+            ).bindparams(**param)
+        )
+    ).all()
+
+    hitung: dict[date, int] = {}
+    for tanggal, jumlah in rows:
+        kunci = _bucket(tanggal, interval)
+        hitung[kunci] = hitung.get(kunci, 0) + jumlah
+
+    points = []
+    tanggal = _bucket(dari, interval)
+    while tanggal <= sampai:
+        points.append({"tanggal": tanggal, "total": hitung.get(tanggal, 0)})
+        if interval == "week":
+            tanggal += timedelta(days=7)
+        elif interval == "month":
+            tanggal = date(tanggal.year + (tanggal.month == 12), tanggal.month % 12 + 1, 1)
+        else:
+            tanggal += timedelta(days=1)
+    return {"interval": interval, "points": points}
+
+
+async def visit_breakdown(
+    session: AsyncSession, *, date_from: date | None, date_to: date | None
+) -> dict:
+    """Sebaran kunjungan per layanan, sesi, dan hari minggu (kontrak 8.4).
+
+    Kunjungan `batal` tidak dihitung. `per_sesi` selalu dua baris dan
+    `per_hari_minggu` selalu tujuh baris (Senin–Minggu), walau nol.
+    """
+    dari, sampai = _rentang(date_from, date_to)
+    param = {"dari": dari, "sampai": sampai}
+
+    per_layanan = (
+        await session.execute(
+            text(
+                """
+                SELECT s.id AS service_id, s.nama, count(*)::int AS total
+                FROM visits v
+                JOIN services s ON s.id = v.service_id
+                WHERE v.status <> 'batal'
+                  AND v.visit_date BETWEEN :dari AND :sampai
+                GROUP BY s.id, s.nama
+                ORDER BY total DESC, s.nama
+                """
+            ).bindparams(**param)
+        )
+    ).mappings().all()
+
+    per_sesi = dict(
+        (
+            await session.execute(
+                text(
+                    """
+                    SELECT sesi, count(*)::int AS total
+                    FROM visits
+                    WHERE status <> 'batal'
+                      AND visit_date BETWEEN :dari AND :sampai
+                    GROUP BY 1
+                    """
+                ).bindparams(**param)
+            )
+        ).all()
+    )
+
+    per_hari = dict(
+        (
+            await session.execute(
+                text(
+                    """
+                    SELECT extract(isodow FROM visit_date)::int AS dow,
+                           count(*)::int AS total
+                    FROM visits
+                    WHERE status <> 'batal'
+                      AND visit_date BETWEEN :dari AND :sampai
+                    GROUP BY 1
+                    """
+                ).bindparams(**param)
+            )
+        ).all()
+    )
+
+    return {
+        "per_layanan": [
+            {
+                "service_id": row["service_id"],
+                "nama": row["nama"],
+                "total": row["total"],
+            }
+            for row in per_layanan
+        ],
+        "per_sesi": [
+            {"sesi": sesi, "total": per_sesi.get(sesi, 0)} for sesi in _SESI
+        ],
+        "per_hari_minggu": [
+            {"hari": _HARI_NAMA[dow - 1], "total": per_hari.get(dow, 0)}
+            for dow in range(1, 8)
+        ],
+    }
+
+
 async def insight_terbaru(session: AsyncSession, scope: str) -> dict:
     """Baca batch ringkasan LLM terakhir untuk satu scope.
 

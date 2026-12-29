@@ -9,12 +9,15 @@ from app.core.security import require_role
 from app.db import SessionDep
 from app.models import User
 from app.schemas.analytics import (
+    BreakdownResponse,
     ClusteringResponse,
     InsightProfilResponse,
     InsightResponse,
     MedicineUsageResponse,
     PatientVisitDistribution,
     ScheduledPatientsResponse,
+    SummaryResponse,
+    TrendResponse,
 )
 from app.schemas.common import FORBIDDEN, UNAUTHORIZED, VALIDATION
 from app.services import analytics_service
@@ -138,6 +141,92 @@ async def get_medicine_usage(
         session, limit=limit, date_from=date_from, date_to=date_to
     )
     return MedicineUsageResponse(**data)
+
+
+@router.get(
+    "/analytics/summary",
+    response_model=SummaryResponse,
+    summary="Ringkasan angka dashboard",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_summary(
+    session: SessionDep,
+    user: BidanOnly,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+) -> SummaryResponse:
+    """Angka ringkasan satu periode (khusus bidan).
+
+    - Tanpa parameter = 30 hari terakhir (termasuk hari ini, zona aplikasi).
+    - `total_kunjungan` termasuk `batal`; `selesai`/`batal` dirinci terpisah.
+    - `pasien_baru` = kunjungan pertamanya (bukan `batal`) jatuh di periode itu.
+    - `rata_kunjungan_per_hari` = total / jumlah hari periode.
+    """
+    data = await analytics_service.dashboard_summary(
+        session, date_from=date_from, date_to=date_to
+    )
+    return SummaryResponse(**data)
+
+
+@router.get(
+    "/analytics/trend",
+    response_model=TrendResponse,
+    summary="Tren kunjungan per hari/minggu/bulan",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_trend(
+    session: SessionDep,
+    user: BidanOnly,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+    interval: Annotated[Literal["day", "week", "month"], Query()] = "day",
+    service_id: Annotated[int | None, Query(ge=1, le=32767)] = None,
+    sesi: Annotated[Literal["pagi_siang", "sore_malam"] | None, Query()] = None,
+) -> TrendResponse:
+    """Deret jumlah kunjungan untuk grafik tren (khusus bidan).
+
+    - Tanpa parameter tanggal = 30 hari terakhir; `interval` default `day`.
+    - Bucket kosong tetap muncul dengan `total: 0` supaya grafik tidak bolong.
+    - `tanggal` = awal bucket: tanggal itu (day), Senin (week), tanggal 1
+      (month).
+    - Filter opsional `service_id` (1..32767) dan `sesi`; kunjungan `batal`
+      tidak dihitung.
+    """
+    data = await analytics_service.visit_trend(
+        session,
+        date_from=date_from,
+        date_to=date_to,
+        interval=interval,
+        service_id=service_id,
+        sesi=sesi,
+    )
+    return TrendResponse(**data)
+
+
+@router.get(
+    "/analytics/breakdown",
+    response_model=BreakdownResponse,
+    summary="Sebaran kunjungan per layanan, sesi, hari",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_breakdown(
+    session: SessionDep,
+    user: BidanOnly,
+    date_from: Annotated[date | None, Query()] = None,
+    date_to: Annotated[date | None, Query()] = None,
+) -> BreakdownResponse:
+    """Sebaran kunjungan pada satu periode (khusus bidan).
+
+    - Tanpa parameter tanggal = 30 hari terakhir.
+    - `per_layanan` hanya layanan yang punya kunjungan, urut jumlah menurun.
+    - `per_sesi` selalu berisi `pagi_siang` dan `sore_malam` (bisa 0).
+    - `per_hari_minggu` selalu 7 baris, Senin sampai Minggu.
+    - Kunjungan `batal` tidak dihitung.
+    """
+    data = await analytics_service.visit_breakdown(
+        session, date_from=date_from, date_to=date_to
+    )
+    return BreakdownResponse(**data)
 
 
 @router.get(
