@@ -10,6 +10,8 @@ from app.db import SessionDep
 from app.models import User
 from app.schemas.analytics import (
     ClusteringResponse,
+    InsightProfilResponse,
+    InsightResponse,
     MedicineUsageResponse,
     PatientVisitDistribution,
     ScheduledPatientsResponse,
@@ -136,3 +138,56 @@ async def get_medicine_usage(
         session, limit=limit, date_from=date_from, date_to=date_to
     )
     return MedicineUsageResponse(**data)
+
+
+@router.get(
+    "/analytics/insight/prediksi",
+    response_model=InsightResponse,
+    summary="Ringkasan LLM: prediksi & operasional",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_insight_prediksi(
+    session: SessionDep, user: BidanOnly
+) -> InsightResponse:
+    """Ringkasan halaman Prediksi & Operasional (khusus bidan).
+
+    Hanya membaca hasil job insight mingguan (Senin 00:00) — **tidak** memanggil
+    LLM. `sumber` = `llm` atau `fallback`; belum ada batch -> `generated_at`
+    null dan daftar kosong.
+    """
+    data = await analytics_service.insight_terbaru(session, "prediksi")
+    narasi = data["narasi"]
+    return InsightResponse(
+        generated_at=data["generated_at"],
+        sumber=data["sumber"],
+        periode=data["periode"],
+        ringkasan_prediksi_jatuh_tempo=narasi.get(
+            "ringkasan_prediksi_jatuh_tempo", []
+        ),
+        ringkasan_distribusi_statistik=narasi.get(
+            "ringkasan_distribusi_statistik", []
+        ),
+    )
+
+
+@router.get(
+    "/analytics/insight/profil",
+    response_model=InsightProfilResponse,
+    summary="Ringkasan LLM: profil pasien & obat",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_insight_profil(
+    session: SessionDep, user: BidanOnly
+) -> InsightProfilResponse:
+    """Ringkasan halaman Profil Pasien & Pola Penyakit (khusus bidan).
+
+    Hanya membaca hasil job insight mingguan; tidak memanggil LLM.
+    """
+    data = await analytics_service.insight_terbaru(session, "profil")
+    narasi = data["narasi"]
+    return InsightProfilResponse(
+        generated_at=data["generated_at"],
+        sumber=data["sumber"],
+        periode=data["periode"],
+        ringkasan_profil_obat=narasi.get("ringkasan_profil_obat", []),
+    )

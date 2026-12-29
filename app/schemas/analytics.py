@@ -4,7 +4,9 @@ import uuid
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.common import LocalDatetime
 
 Segmen = Literal["Bayi", "Anak", "Dewasa"]
 
@@ -370,3 +372,55 @@ class MedicineUsageResponse(BaseModel):
     )
 
     items: list[MedicineUsageItem]
+
+
+class InsightResponse(BaseModel):
+    """Response `GET /analytics/insight/prediksi` atau `/profil`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "generated_at": "2026-12-28T00:00:00+07:00",
+                    "sumber": "llm",
+                    "periode": {"dari": "2026-01-01", "sampai": "2026-12-28"},
+                    "ringkasan_prediksi_jatuh_tempo": [
+                        "Proyeksi total kunjungan 7 hari ke depan: 21 kunjungan."
+                    ],
+                    "ringkasan_distribusi_statistik": [
+                        "Rata-rata kunjungan harian 0,02 pasien/hari (tahun 2026)."
+                    ],
+                }
+            ]
+        }
+    )
+
+    generated_at: LocalDatetime | None
+    sumber: Literal["llm", "fallback"] | None
+    periode: Periode
+    ringkasan_prediksi_jatuh_tempo: list[str] = Field(default_factory=list)
+    ringkasan_distribusi_statistik: list[str] = Field(default_factory=list)
+
+
+class InsightProfilResponse(BaseModel):
+    """Response `GET /analytics/insight/profil`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "generated_at": "2026-12-28T00:00:00+07:00",
+                    "sumber": "fallback",
+                    "periode": {"dari": "2026-01-01", "sampai": "2026-12-28"},
+                    "ringkasan_profil_obat": [
+                        "Segmen usia dominan: Dewasa (5 kunjungan, 71.43%)."
+                    ],
+                }
+            ]
+        }
+    )
+
+    generated_at: LocalDatetime | None
+    sumber: Literal["llm", "fallback"] | None
+    periode: Periode
+    ringkasan_profil_obat: list[str] = Field(default_factory=list)

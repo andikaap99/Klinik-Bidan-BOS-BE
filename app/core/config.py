@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     # Toleransi menit di luar panjang sesi (keputusan: nilai X menyusul klinik)
     session_overflow_tolerance_minutes: int = 15
 
+    # ---------- LLM ringkasan dashboard (OpenRouter, job mingguan) ----------
+    # Tanpa API key: job tetap jalan dengan fallback deterministik.
+    openrouter_api_key: str = ""
+    openrouter_model: str = "openai/gpt-4o-mini"
+    openrouter_http_referer: str = ""
+    openrouter_title: str = "DSS Klinik Bersalin (BidanCare)"
+    openrouter_timeout_seconds: int = 20
+
     # ---------- Keputusan sementara (lihat percakapan: admin via bidan) ----------
     admin_endpoints_allow_bidan: bool = True
 

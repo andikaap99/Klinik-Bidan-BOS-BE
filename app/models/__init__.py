@@ -4,6 +4,7 @@
 from app.models.base import Base
 from app.models.clinic_closure import ClinicClosure
 from app.models.forecast import Forecast
+from app.models.llm_summary import LlmSummary
 from app.models.medical_record import MedicalRecord
 from app.models.patient import Patient
 from app.models.queue_counter import QueueCounter
@@ -15,6 +16,7 @@ __all__ = [
     "Base",
     "ClinicClosure",
     "Forecast",
+    "LlmSummary",
     "MedicalRecord",
     "Patient",
     "QueueCounter",

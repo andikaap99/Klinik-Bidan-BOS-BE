@@ -465,3 +465,42 @@ async def medicine_usage(
     return {
         "items": [{"nama": row["nama"], "jumlah": row["jumlah"]} for row in rows]
     }
+
+
+async def insight_terbaru(session: AsyncSession, scope: str) -> dict:
+    """Baca batch ringkasan LLM terakhir untuk satu scope.
+
+    Endpoint tidak pernah memanggil LLM; data hanya diisi job mingguan.
+    Belum ada batch -> `generated_at` null dan daftar kosong.
+    """
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT generated_at, sumber, narasi
+                FROM llm_summaries
+                WHERE scope = :scope
+                ORDER BY generated_at DESC, id DESC
+                LIMIT 1
+                """
+            ).bindparams(scope=scope)
+        )
+    ).mappings().first()
+    if row is None:
+        return {
+            "generated_at": None,
+            "sumber": None,
+            "periode": {"dari": None, "sampai": None},
+            "narasi": {},
+        }
+
+    narasi = row["narasi"] or {}
+    return {
+        "generated_at": row["generated_at"],
+        "sumber": row["sumber"],
+        "periode": {
+            "dari": narasi.get("periode", {}).get("dari"),
+            "sampai": narasi.get("periode", {}).get("sampai"),
+        },
+        "narasi": narasi,
+    }
