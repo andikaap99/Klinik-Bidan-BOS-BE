@@ -55,7 +55,7 @@ async def test_create_201_tampilan_bidan(
     assert set(body) == {
         "visit_id", "subjective", "objective", "assessment", "plan",
         "service_details", "patient_note", "next_control_date",
-        "examined_by", "created_at",
+        "is_recurring", "examined_by", "created_at",
     }
     assert body["visit_id"] == booked["id"]
     assert body["subjective"] == payload["subjective"]
@@ -242,7 +242,7 @@ async def test_get_bidan_tampilan_penuh(
     assert set(body) == {
         "visit_id", "subjective", "objective", "assessment", "plan",
         "service_details", "patient_note", "next_control_date",
-        "examined_by", "created_at",
+        "is_recurring", "examined_by", "created_at",
     }
     assert body == dibuat
 
@@ -533,3 +533,97 @@ async def test_history_kunjungan_tanpa_record_tidak_tampil(
 
 async def test_history_tanpa_token_401(client) -> None:
     assert (await client.get("/medical_record")).status_code == 401
+
+
+# ---------- Pasien berulang (jadwal kontrol) ----------
+
+
+async def _visit_layanan(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih, kode, days=6
+):
+    d = _today() + timedelta(days=days)
+    await slot_bersih(d)
+    p = await make_patient()
+    _, booked = await make_visit(
+        p["id"], service_ids[kode], d.isoformat(), sesi="sore_malam"
+    )
+    bidan = {"Authorization": f"Bearer {bidan_token}"}
+    assert (
+        await client.patch(
+            f"/visits/{booked['id']}/status",
+            json={"status": "diperiksa"},
+            headers=bidan,
+        )
+    ).status_code == 200
+    return d, booked, bidan
+
+
+async def test_berulang_imunisasi_201(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, booked, bidan = await _visit_layanan(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih, "IMUNISASI"
+    )
+    res = await client.post(
+        f"/visits/{booked['id']}/medical_record",
+        json={"is_recurring": True, "next_control_date": (d + timedelta(days=30)).isoformat()},
+        headers=bidan,
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["is_recurring"] is True
+    assert body["next_control_date"] == (d + timedelta(days=30)).isoformat()
+
+    detail = await client.get(f"/visits/{booked['id']}/medical_record", headers=bidan)
+    assert detail.json()["is_recurring"] is True
+    await slot_bersih(d)
+
+
+async def test_berulang_tanpa_tanggal_422(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, booked, bidan = await _visit_layanan(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih, "KB"
+    )
+    res = await client.post(
+        f"/visits/{booked['id']}/medical_record",
+        json={"is_recurring": True},
+        headers=bidan,
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+    assert "next_control_date" in res.json()["message"]
+    await slot_bersih(d)
+
+
+async def test_berulang_layanan_tidak_didukung_422(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, booked, bidan = await _visit_layanan(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih, "USG"
+    )
+    res = await client.post(
+        f"/visits/{booked['id']}/medical_record",
+        json={"is_recurring": True, "next_control_date": (d + timedelta(days=7)).isoformat()},
+        headers=bidan,
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+    assert "KB" in res.json()["message"]
+    await slot_bersih(d)
+
+
+async def test_berulang_tanggal_harus_setelah_kunjungan_422(
+    client, bidan_token, make_patient, make_visit, service_ids, slot_bersih
+) -> None:
+    d, booked, bidan = await _visit_layanan(
+        client, bidan_token, make_patient, make_visit, service_ids, slot_bersih, "KB"
+    )
+    res = await client.post(
+        f"/visits/{booked['id']}/medical_record",
+        json={"is_recurring": True, "next_control_date": d.isoformat()},
+        headers=bidan,
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "VALIDATION_ERROR"
+    await slot_bersih(d)

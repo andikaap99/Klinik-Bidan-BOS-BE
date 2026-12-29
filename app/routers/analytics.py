@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, Query
 from app.core.security import require_role
 from app.db import SessionDep
 from app.models import User
-from app.schemas.analytics import ClusteringResponse, PatientVisitDistribution
+from app.schemas.analytics import (
+    ClusteringResponse,
+    PatientVisitDistribution,
+    ScheduledPatientsResponse,
+)
 from app.schemas.common import FORBIDDEN, UNAUTHORIZED, VALIDATION
 from app.services import analytics_service
 
@@ -78,3 +82,28 @@ async def get_visit_distribution(
         normal_band_method=normal_band_method,
     )
     return PatientVisitDistribution(**data)
+
+
+@router.get(
+    "/analytics/scheduled-patients",
+    response_model=ScheduledPatientsResponse,
+    summary="Pasien terjadwal (jatuh tempo)",
+    responses={401: UNAUTHORIZED, 403: FORBIDDEN, 422: VALIDATION},
+)
+async def get_scheduled_patients(
+    session: SessionDep,
+    user: BidanOnly,
+    week_start: Annotated[date | None, Query()] = None,
+) -> ScheduledPatientsResponse:
+    """Pasien berulang yang jatuh tempo pada satu minggu (khusus bidan).
+
+    - Minggu = **Senin–Minggu** (ISO) menurut zona aplikasi.
+    - Tanpa `week_start` = minggu berjalan; tanggal apa pun akan dipotong ke
+      Senin pada minggu tersebut.
+    - Sumber: rekam medis terbaru per pasien + layanan dengan
+      `is_recurring = true` dan `next_control_date` di minggu itu.
+    - Pasien yang sudah terlewat tetap tampil (`hari_lagi` negatif).
+    - Urut tanggal kontrol, lalu nama pasien.
+    """
+    data = await analytics_service.scheduled_patients(session, week_start)
+    return ScheduledPatientsResponse(**data)

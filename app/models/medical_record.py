@@ -2,6 +2,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -62,6 +63,11 @@ class MedicalRecord(Base):
     # "Feedback" yang tampil ke pasien versinya sendiri
     patient_note: Mapped[str | None] = mapped_column(Text)
     next_control_date: Mapped[date | None] = mapped_column(Date)
+    # Pasien berulang (mis. KB/Imunisasi): jadwal kontrol lanjutan.
+    # Tanggalnya memakai next_control_date yang sudah ada.
+    is_recurring: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )

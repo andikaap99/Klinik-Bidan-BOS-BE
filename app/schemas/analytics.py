@@ -1,5 +1,6 @@
 """Skema analitik rule-based (kontrak 8.x)."""
 
+import uuid
 from datetime import date
 from typing import Literal
 
@@ -242,3 +243,100 @@ class PatientVisitDistribution(BaseModel):
     timezone: str
     monthly: list[MonthlyVisit]
     daily_poisson: DailyPoisson
+
+
+class PasienRingkas(BaseModel):
+    """Identitas minimal pasien pada daftar jadwal."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "3f2c9a52-0000-0000-0000-000000000002",
+                    "no_rm": "RM-000001",
+                    "nama_lengkap": "Siti Aminah",
+                }
+            ]
+        }
+    )
+
+    id: uuid.UUID
+    no_rm: str
+    nama_lengkap: str
+
+
+class LayananRingkas(BaseModel):
+    """Identitas minimal layanan (termasuk kode untuk penanda berulang)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"id": 4, "kode": "KB", "nama": "Pelayanan KB"}]
+        }
+    )
+
+    id: int
+    kode: str
+    nama: str
+
+
+class ScheduledPatientItem(BaseModel):
+    """Satu pasien yang jatuh tempo pada minggu terpilih."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "patient": {
+                        "id": "3f2c9a52-0000-0000-0000-000000000002",
+                        "no_rm": "RM-000001",
+                        "nama_lengkap": "Siti Aminah",
+                    },
+                    "service": {"id": 4, "kode": "KB", "nama": "Pelayanan KB"},
+                    "next_control_date": "2026-12-31",
+                    "hari_lagi": 2,
+                }
+            ]
+        }
+    )
+
+    patient: PasienRingkas
+    service: LayananRingkas
+    next_control_date: date
+    hari_lagi: int
+
+
+class ScheduledPatientsResponse(BaseModel):
+    """Response `GET /analytics/scheduled-patients`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "week_start": "2026-12-28",
+                    "week_end": "2027-01-03",
+                    "total": 1,
+                    "items": [
+                        {
+                            "patient": {
+                                "id": "3f2c9a52-0000-0000-0000-000000000002",
+                                "no_rm": "RM-000001",
+                                "nama_lengkap": "Siti Aminah",
+                            },
+                            "service": {
+                                "id": 4,
+                                "kode": "KB",
+                                "nama": "Pelayanan KB",
+                            },
+                            "next_control_date": "2026-12-31",
+                            "hari_lagi": 2,
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+
+    week_start: date
+    week_end: date
+    total: int
+    items: list[ScheduledPatientItem]

@@ -340,3 +340,78 @@ async def visit_distribution(
             "poisson_pmf": _poisson_pmf(rata_harian),
         },
     }
+
+
+def _awal_minggu(tanggal: date) -> date:
+    """Senin pada minggu yang memuat `tanggal` (ISO)."""
+    return tanggal - timedelta(days=tanggal.weekday())
+
+
+async def scheduled_patients(session: AsyncSession, week_start: date | None) -> dict:
+    """Pasien berulang yang jatuh tempo pada satu minggu (Senin–Minggu).
+
+    - Jadwal = rekam medis **terbaru per pasien + layanan** dengan
+      `is_recurring = true` dan `next_control_date` terisi. Rekam lama yang
+      sudah digantikan rekam baru tidak muncul.
+    - Yang sudah terlewat tetap tampil selama masih di minggu itu
+      (`hari_lagi` negatif).
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    hari_ini = datetime.now(ZoneInfo(get_settings().timezone)).date()
+    awal = _awal_minggu(week_start or hari_ini)
+    akhir = awal + timedelta(days=6)
+
+    rows = (
+        await session.execute(
+            text(
+                """
+                WITH terbaru AS (
+                    SELECT DISTINCT ON (v.patient_id, v.service_id)
+                           v.patient_id, v.service_id, m.next_control_date
+                    FROM medical_records m
+                    JOIN visits v ON v.id = m.visit_id
+                    WHERE m.is_recurring
+                      AND m.next_control_date IS NOT NULL
+                    ORDER BY v.patient_id, v.service_id,
+                             m.created_at DESC, m.id DESC
+                )
+                SELECT t.next_control_date,
+                       p.id AS patient_id, p.no_rm, p.nama_lengkap,
+                       s.id AS service_id, s.kode, s.nama
+                FROM terbaru t
+                JOIN patients p ON p.id = t.patient_id
+                JOIN services s ON s.id = t.service_id
+                WHERE t.next_control_date BETWEEN :awal AND :akhir
+                  AND p.deleted_at IS NULL
+                  AND p.merged_into_id IS NULL
+                ORDER BY t.next_control_date, p.nama_lengkap
+                """
+            ).bindparams(awal=awal, akhir=akhir)
+        )
+    ).mappings().all()
+
+    items = [
+        {
+            "patient": {
+                "id": row["patient_id"],
+                "no_rm": row["no_rm"],
+                "nama_lengkap": row["nama_lengkap"],
+            },
+            "service": {
+                "id": row["service_id"],
+                "kode": row["kode"],
+                "nama": row["nama"],
+            },
+            "next_control_date": row["next_control_date"],
+            "hari_lagi": (row["next_control_date"] - hari_ini).days,
+        }
+        for row in rows
+    ]
+    return {
+        "week_start": awal,
+        "week_end": akhir,
+        "total": len(items),
+        "items": items,
+    }

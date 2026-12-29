@@ -31,6 +31,7 @@ class MedicalRecordCreate(BaseModel):
                     },
                     "patient_note": "Perbanyak minum dan istirahat",
                     "next_control_date": "2026-11-20",
+                    "is_recurring": False,
                 }
             ]
         }
@@ -49,6 +50,13 @@ class MedicalRecordCreate(BaseModel):
     )
     patient_note: str | None = Field(default=None, max_length=5000)
     next_control_date: date | None = None
+    is_recurring: bool = Field(
+        default=False,
+        description=(
+            "Pasien berulang (jadwal kontrol). Bila true: next_control_date wajib "
+            "dan layanan harus KB atau Imunisasi."
+        ),
+    )
 
 
 class MedicalRecordOutBidan(BaseModel):
@@ -69,6 +77,7 @@ class MedicalRecordOutBidan(BaseModel):
                     },
                     "patient_note": "Perbanyak minum dan istirahat",
                     "next_control_date": "2026-11-20",
+                    "is_recurring": True,
                     "examined_by": "3f2c9a52-0000-0000-0000-000000000001",
                     "created_at": "2026-10-20T10:30:00+07:00",
                 }
@@ -84,6 +93,7 @@ class MedicalRecordOutBidan(BaseModel):
     service_details: dict[str, Any]
     patient_note: str | None
     next_control_date: date | None
+    is_recurring: bool
     examined_by: uuid.UUID | None
     created_at: LocalDatetime
 

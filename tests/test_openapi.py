@@ -30,6 +30,7 @@ EXPECTED_PATHS = {
     "/api/v1/predict",
     "/api/v1/analytics/clustering",
     "/api/v1/patient-visit-distribution",
+    "/api/v1/analytics/scheduled-patients",
 }
 
 
@@ -119,6 +120,10 @@ async def test_schema_kunci_punya_contoh_response(spec) -> None:
         "DailyPoisson",
         "WeekdayAverage",
         "PoissonPoint",
+        "ScheduledPatientsResponse",
+        "ScheduledPatientItem",
+        "PasienRingkas",
+        "LayananRingkas",
     ):
         assert schemas[nama].get("examples"), f"{nama} tidak punya examples"
 

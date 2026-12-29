@@ -25,6 +25,14 @@ _RECORD_EXISTS_MESSAGE = "Rekam medis untuk kunjungan ini sudah ada"
 _NOT_EXAMINABLE_MESSAGE = "Kunjungan belum bisa diisi rekam medis (masih antre atau batal)"
 _RECORD_NOT_FOUND_MESSAGE = "Rekam medis tidak ditemukan"
 
+# Layanan yang mendukung jadwal berulang (mudah ditambah bila kebijakan berubah).
+_RECURRING_KODE = {"KB", "IMUNISASI"}
+_RECURRING_TANPA_TANGGAL = "Pasien berulang wajib mengisi next_control_date"
+_RECURRING_LAYANAN = (
+    "Layanan ini tidak mendukung jadwal berulang (hanya KB dan Imunisasi)"
+)
+_RECURRING_TANGGAL = "Tanggal kontrol harus setelah tanggal kunjungan"
+
 
 def _record_not_found() -> ApiError:
     return ApiError(
@@ -42,6 +50,7 @@ def to_bidan(record: MedicalRecord) -> MedicalRecordOutBidan:
         service_details=record.service_details or {},
         patient_note=record.patient_note,
         next_control_date=record.next_control_date,
+        is_recurring=record.is_recurring,
         examined_by=record.examined_by,
         created_at=record.created_at,
     )
@@ -84,6 +93,27 @@ async def create_record(
             status_code=409,
         )
 
+    if data.is_recurring:
+        if data.next_control_date is None:
+            raise ApiError(
+                code="VALIDATION_ERROR",
+                message=_RECURRING_TANPA_TANGGAL,
+                status_code=422,
+            )
+        service = await session.get(Service, visit.service_id)
+        if service is None or service.kode not in _RECURRING_KODE:
+            raise ApiError(
+                code="VALIDATION_ERROR",
+                message=_RECURRING_LAYANAN,
+                status_code=422,
+            )
+        if data.next_control_date <= visit.visit_date:
+            raise ApiError(
+                code="VALIDATION_ERROR",
+                message=_RECURRING_TANGGAL,
+                status_code=422,
+            )
+
     existing = await session.scalar(
         select(MedicalRecord.id).where(MedicalRecord.visit_id == visit_id)
     )
@@ -100,6 +130,7 @@ async def create_record(
         service_details=data.service_details,
         patient_note=data.patient_note,
         next_control_date=data.next_control_date,
+        is_recurring=data.is_recurring,
     )
     session.add(record)
     try:
